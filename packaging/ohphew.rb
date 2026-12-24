@@ -1,8 +1,8 @@
-# Homebrew formula. It belongs into the tap, hongluu92/homebrew-tap, and is kept here with the source.
+# Homebrew formula. It belongs into the tap, koryudev/homebrew-tap, and is kept here with the source.
 class Ohphew < Formula
   desc "Undo button for when AI agents wipe your folders"
-  homepage "https://github.com/hongluu92/ohphew"
-  url "https://github.com/hongluu92/ohphew/archive/refs/tags/v0.4.1.tar.gz"
+  homepage "https://github.com/koryudev/ohphew"
+  url "https://github.com/koryudev/ohphew/archive/refs/tags/v0.4.1.tar.gz"
   sha256 "454439fa70c3ee32a76cdff9dce069c0f48cdce0328136efa52b4233052db5e5"
   license "MIT"
 

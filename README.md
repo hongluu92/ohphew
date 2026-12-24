@@ -14,7 +14,7 @@ OhPhew sits in the menu bar and remembers how your folders looked. When many fil
 ## Install
 
 ```sh
-brew install hongluu92/tap/ohphew && ohphew ui
+brew install koryudev/tap/ohphew && ohphew ui
 ```
 
 Homebrew builds it on your Mac, which takes about a minute. Then choose the folders to protect. Needs macOS 13 or later; so far it has been used and tested on macOS 26.
@@ -24,7 +24,7 @@ Homebrew builds it on your Mac, which takes about a minute. Then choose the fold
 Needs Apple's command line tools (`xcode-select --install`).
 
 ```sh
-git clone https://github.com/hongluu92/ohphew && cd ohphew
+git clone https://github.com/koryudev/ohphew && cd ohphew
 scripts/make-app.sh && open dist/OhPhew.app
 ```
 </details>
@@ -95,7 +95,7 @@ Or set one restore point yourself: `ohphew start FOLDER`, `changes`, `stop`, `re
 
 ## Contributing
 
-Has an agent broken something that OhPhew did not bring back? [Open an issue](https://github.com/hongluu92/ohphew/issues): that is the most useful thing you can send.
+Has an agent broken something that OhPhew did not bring back? [Open an issue](https://github.com/koryudev/ohphew/issues): that is the most useful thing you can send.
 
 `tests/run.sh` drives the real program on temporary folders and compares hashes, permissions, tags and dates. It covers full disks, being killed at every step, and random agents, and takes about a minute.
 
@@ -109,4 +109,4 @@ Has an agent broken something that OhPhew did not bring back? [Open an issue](ht
 
 ## Author
 
-Made by [hongluu92](https://github.com/hongluu92). [MIT license](LICENSE).
+Made by [koryudev](https://github.com/koryudev). [MIT license](LICENSE).

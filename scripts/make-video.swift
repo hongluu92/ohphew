@@ -88,7 +88,7 @@ func scene(_ t: Double) {
         image(icon, NSRect(x: W / 2 - 100, y: 120, width: 200, height: 200), e)
         text("OhPhew", NSPoint(x: W / 2, y: 330), 76, rgb(0xFFFFFF, e), .heavy, center: true)
         text("The undo button for when AI agents wipe your Mac's folders", NSPoint(x: W / 2, y: 440), 28, rgb(0xD6DEEF, e), .medium, center: true)
-        text("Free and open source  ·  github.com/hongluu92/ohphew", NSPoint(x: W / 2, y: 500), 22, rgb(0x8FB8FF, e), .medium, center: true)
+        text("Free and open source  ·  github.com/koryudev/ohphew", NSPoint(x: W / 2, y: 500), 22, rgb(0x8FB8FF, e), .medium, center: true)
     }
 }
 
