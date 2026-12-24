@@ -58,6 +58,8 @@ extension AppDelegate {
                 case "shot": photo(window, arg)
                 case "sidebar": NSApp.sendAction(#selector(NSSplitViewController.toggleSidebar(_:)), to: window.contentViewController, from: nil)
                 case "front": open()
+                case "expand": model.expanded = Set(model.groups.map(\.id))
+                case "check": model.chosen = [0]
                 default: print("unknown step \(step)")
                 }
             }

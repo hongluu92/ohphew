@@ -19,10 +19,11 @@ import SwiftUI
     @Published var config = History.Config()
     @Published var moments: [Checkpoint] = []
     @Published var restored: [String: Bool] = [:]   // moments already restored: true when completely
-    @Published var selected = Set<String>() { didSet { if selected != oldValue && !settling { (lines, chosen, report) = ([], [], nil); load() } } }
+    @Published var selected = Set<String>() { didSet { if selected != oldValue && !settling { (lines, chosen, report, expanded) = ([], [], nil, []); load() } } }
     @Published var info: Session.Info?
     @Published var lines: [Line] = []
     @Published var chosen = Set<Int>()
+    @Published var expanded = Set<String>()   // groups that show their files
     @Published var busy: String?
     @Published var error: String?
     @Published var problem: String?       // the background watch cannot do its job

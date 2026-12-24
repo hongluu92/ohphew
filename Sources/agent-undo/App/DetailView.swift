@@ -39,7 +39,10 @@ struct DetailView: View {
             } else {
                 if !model.pending.isEmpty { Text(headline(model.pending.map(\.change))).font(.title3.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 12) }
                 List(model.groups) { g in
-                    if g.lines.count == 1 { row(g.lines[0]) } else { DisclosureGroup { ForEach(g.lines) { row($0) } } label: { groupRow(g.lines) } }
+                    if g.lines.count == 1 { row(g.lines[0]) } else {
+                        groupRow(g)
+                        if model.expanded.contains(g.id) { ForEach(g.lines) { row($0).padding(.leading, 28) } }
+                    }
                 }.listStyle(.inset)
                 Divider(); footer
             }
@@ -64,19 +67,33 @@ struct DetailView: View {
 
     func short(_ path: String) -> String { shortened(path, model.info?.folders ?? []) }
 
-    func groupRow(_ lines: [Model.Line]) -> some View {
-        let c = lines[0].change, ids = Set(lines.filter { $0.state != .restored }.map(\.id)), done = ids.isEmpty, l = look(c)
-        return HStack(spacing: 10) {
-            Toggle("", isOn: Binding(get: { !done && ids.isSubset(of: model.chosen) }, set: { if $0 { model.chosen.formUnion(ids) } else { model.chosen.subtract(ids) } }))
-                .labelsHidden().disabled(done).accessibilityLabel("Select these \(lines.count) files")
-            Image(systemName: l.icon).foregroundStyle(done ? .secondary : l.color).font(.title3).frame(width: 22)
+    /// Every row has the same columns: check box, icon, name, what happened, and one small button at the end.
+    func columns(_ on: Binding<Bool>, done: Bool, check: String, _ look: (icon: String, color: Color, word: String), _ title: String, _ subtitle: String,
+                 @ViewBuilder status: () -> some View, @ViewBuilder button: () -> some View) -> some View {
+        HStack(spacing: 10) {
+            Toggle("", isOn: on).labelsHidden().disabled(done).accessibilityLabel(check)
+            Image(systemName: look.icon).foregroundStyle(done ? .secondary : look.color).font(.title3).frame(width: 22)
             VStack(alignment: .leading, spacing: 1) {
-                Text("\(lines.count) files in \(lastName(parent(c.path)))").fontWeight(.medium).lineLimit(1)
-                Text("\(lastName(c.from ?? c.path)), \(lastName(lines[1].change.from ?? lines[1].change.path)) …").font(.caption).quiet().lineLimit(1)
+                Text(title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                Text(subtitle).font(.caption).quiet().lineLimit(1).truncationMode(.middle)
             }
             Spacer()
-            if done { restoredMark } else { Text(l.word) }
+            status().lineLimit(1)
+            HStack { button() }.buttonStyle(.borderless).frame(width: 22)
         }.padding(.vertical, 3).alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+    }
+
+    func groupRow(_ g: Model.Group) -> some View {
+        let lines = g.lines, c = lines[0].change, ids = Set(lines.filter { $0.state != .restored }.map(\.id)), done = ids.isEmpty, l = look(c), open = model.expanded.contains(g.id)
+        let toggle = { if open { model.expanded.remove(g.id) } else { model.expanded.insert(g.id) } }
+        return columns(Binding(get: { !done && ids.isSubset(of: model.chosen) }, set: { if $0 { model.chosen.formUnion(ids) } else { model.chosen.subtract(ids) } }),
+                       done: done, check: "Select these \(lines.count) files", l, "\(lines.count) files in \(lastName(parent(c.path)))",
+                       "\(lastName(c.from ?? c.path)), \(lastName(lines[1].change.from ?? lines[1].change.path)) …") {
+            if done { restoredMark } else { Text(l.word) }
+        } button: {
+            Button(action: toggle) { Image(systemName: open ? "chevron.down" : "chevron.right").fontWeight(.semibold) }
+                .help(open ? "Hide the files" : "Show the files").accessibilityLabel(open ? "Hide the files" : "Show the files")
+        }.contentShape(Rectangle()).onTapGesture(perform: toggle)
     }
 
     /// Status words are in the normal text color, only the icon is colored: green or orange letters are too faint to read.
@@ -96,26 +113,19 @@ struct DetailView: View {
         let c = line.change, look = look(c)
         let renamed = c.kind == .moved && parent(c.from!) == parent(c.path)
         let place = c.kind == .moved ? (renamed ? "was \(lastName(c.from!))" : "now in \(short(parent(c.path))), was \(short(c.from!))") : short(parent(c.path))
-        return HStack(spacing: 10) {
-            Toggle("", isOn: Binding(get: { model.chosen.contains(line.id) }, set: { if $0 { model.chosen.insert(line.id) } else { model.chosen.remove(line.id) } }))
-                .labelsHidden().disabled(line.state == .restored).accessibilityLabel("Select \(lastName(c.path))")
-            Image(systemName: look.icon).foregroundStyle(line.state == .restored ? .secondary : look.color).font(.title3).frame(width: 22)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(lastName(c.path)).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                Text(place).font(.caption).quiet().lineLimit(1).truncationMode(.middle)
-            }
-            Spacer()
-            if c.kind != .created && (!c.isFolder || c.whole && c.files > 0) {
-                Button { model.showOld(c) } label: { Image(systemName: "eye") }.buttonStyle(.borderless)
-                    .help("Look at the version from before").accessibilityLabel("Look at the old version of \(lastName(c.from ?? c.path))")
-            }
-            if c.whole { Text("\(c.files) file\(c.files == 1 ? "" : "s")").quiet() }
+        return columns(Binding(get: { model.chosen.contains(line.id) }, set: { if $0 { model.chosen.insert(line.id) } else { model.chosen.remove(line.id) } }),
+                       done: line.state == .restored, check: "Select \(lastName(c.path))", look, lastName(c.path), place + (c.whole ? " · \(c.files) file\(c.files == 1 ? "" : "s")" : "")) {
             switch line.state {
             case .restored: restoredMark
             case .newer: Label { Text("Changed again since") } icon: { Image(systemName: "hand.raised.fill").foregroundStyle(.orange) }
             case .changed: Text(look.word)
             }
-        }.padding(.vertical, 3).alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+        } button: {
+            if c.kind != .created && (!c.isFolder || c.whole && c.files > 0) {
+                Button { model.showOld(c) } label: { Image(systemName: "eye") }
+                    .help("Look at the version from before").accessibilityLabel("Look at the old version of \(lastName(c.from ?? c.path))")
+            }
+        }
     }
 
     var footer: some View {
@@ -126,6 +136,6 @@ struct DetailView: View {
             Button { model.restore() } label: {
                 Label(model.chosen.isEmpty ? "Restore All" : "Restore \(model.chosen.count) Selected", systemImage: "arrow.uturn.backward").font(.headline).padding(.horizontal, 6)
             }.controlSize(.large).buttonStyle(.borderedProminent).disabled(!model.canRestore)
-        }.padding(14)
+        }.padding(.horizontal, 16).padding(.vertical, 14)
     }
 }
