@@ -37,6 +37,26 @@ scripts/demo.sh wipe    # plays a careless agent
 scripts/demo.sh clean   # removes the demo
 ```
 
+## Why not just Git, the Trash or Time Machine?
+
+Keep using them. Each one leaves a gap that agents fall into:
+
+| | What it misses | What OhPhew does |
+|---|---|---|
+| **Trash** | `rm` and scripts skip it | Watches the folder, so it does not matter how a file went |
+| **Git** | Files you never committed, and folders that are not repositories | Covers any folder you choose, with nothing to commit |
+| **Time Machine** | Works about once an hour, and does not tell you that something went wrong | Copies about 20 seconds after changes settle, and warns you |
+| **Claude Code's `/rewind`** | [Files that only Bash commands changed](https://code.claude.com/docs/en/checkpointing#bash-command-changes-not-tracked) | Works the same for every agent and every command |
+
+## How it works
+
+1. **Watch.** macOS tells OhPhew which files change. It does not need to know the agent, or hook into it.
+2. **Clone.** Once changes settle, it makes a copy-on-write clone of your folders. APFS shares the data with the originals, so a clone is fast and small: [100,000 files took about 3 seconds and 33 MB](bench/results/measurements.md) on an M4 Mac mini.
+3. **Compare.** Two clones in a row are one *moment*. If many files vanished or were overwritten between them, you get a warning.
+4. **Swap back.** A restore moves items one atomic rename at a time and writes a journal, so if it is interrupted, it is finished later. What it replaces is kept, which is why you can undo the undo.
+
+Everything from the last hour is kept, then one clone every 15 minutes for a day (and all around an alarm), then one an hour for a week. The oldest go first when the disk runs low. The history is in `~/Library/Application Support/OhPhew`.
+
 ## What it does
 
 - **Warns about mass deletion and overwriting**, about two seconds after the last file, even while other files keep changing. Switching git branches and cleaning build output raise no alarm.
@@ -58,17 +78,9 @@ No account, no admin password, no network access, no dependencies.
 - The copies are on the same disk. A broken disk takes them along, and a program running as you could delete them on purpose.
 - It cannot tell who made a change. Your own edits from the same moment are listed too, and *Restore All* reverses them.
 - It protects only the folders you choose, on the same disk as its storage, and not your whole home folder. Sent mail, databases and online services are out of reach.
-- A file that is made and deleted again within seconds may be missed. Files that exist only in iCloud may not be protected.
+- Work from the last moments before an accident may be missed: a copy is made about 20 seconds after changes settle, or every 5 minutes while they go on. Files that exist only in iCloud may not be protected.
 - `node_modules` and Python's `.venv` are left out: install them again.
 - The space of deleted files is freed only when their moment leaves the history. Hard links come back as separate files.
-
-## How it works
-
-When files change, OhPhew makes a copy-on-write clone of your folders. APFS shares the data with the originals, so protecting [100,000 files took about 3 seconds and 33 MB](bench/results/measurements.md) on an M4 Mac mini. Two clones in a row are one *moment* that you can undo.
-
-Everything from the last hour is kept, then one clone every 15 minutes for a day (and all around an alarm), then one an hour for a week. The oldest go first when the disk runs low.
-
-A restore swaps items one atomic rename at a time and writes a journal, so if it is interrupted, it is finished later. The history is in `~/Library/Application Support/OhPhew`.
 
 ## Command line
 
