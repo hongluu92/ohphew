@@ -19,6 +19,7 @@ import SwiftUI
     let store: Store, watcher: Watcher
     @Published var config = History.Config()
     @Published var moments: [Checkpoint] = []
+    @Published var restored: [String: Bool] = [:]   // moments already restored: true when completely
     @Published var selected = Set<String>() { didSet { if selected != oldValue && !settling { (lines, chosen, report) = ([], [], nil); load() } } }
     @Published var info: Session.Info?
     @Published var lines: [Line] = []
@@ -51,6 +52,14 @@ import SwiftUI
         }
     }
     var pending: [Line] { lines.filter { $0.state != .restored } }
+    /// False once a restore has left only files that changed later: those need the "replace" button instead.
+    var canRestore: Bool { !pending.isEmpty && (busy ?? "").isEmpty && !(report?.newer.isEmpty == false && pending.allSatisfy { $0.state == .newer }) }
+    /// The time of a moment, with seconds when another one happened in the same minute.
+    func time(_ m: Checkpoint) -> String {
+        let minute = { (d: Date) in Int(d.timeIntervalSince1970 / 60) }
+        let shared = moments.contains { $0.id != m.id && minute($0.time) == minute(m.time) }
+        return m.time.formatted(date: Calendar.current.isDateInToday(m.time) ? .omitted : .abbreviated, time: shared ? .standard : .shortened)
+    }
     var on: Bool { !config.folders.isEmpty && !config.paused }
 
     func watch() {
@@ -62,7 +71,7 @@ import SwiftUI
         load(follow: true)
     }
 
-    private struct Loaded: @unchecked Sendable { var moments: [Checkpoint] = [], files = 0, info: Session.Info?, lines: [Line] = [], canUndo = false, report: Report?, selected = Set<String>() }
+    private struct Loaded: @unchecked Sendable { var moments: [Checkpoint] = [], restored: [String: Bool] = [:], files = 0, info: Session.Info?, lines: [Line] = [], canUndo = false, report: Report?, selected = Set<String>() }
 
     /// Runs file work off the main thread, then reloads. `follow`: jump to the newest moment if the newest was selected before.
     private func perform(_ label: String?, follow: Bool = false, _ work: @escaping @Sendable (History) throws -> Report?) {
@@ -78,7 +87,7 @@ import SwiftUI
                         var out = Loaded()
                         out.report = try work(history)
                         if let r = try history.recover() { out.report = r }
-                        out.moments = history.moments()
+                        (out.moments, out.restored) = (history.moments(), history.restored())
                         out.files = history.checkpoints().last?.files ?? 0
                         let newest = out.moments.first { !$0.byUndo } ?? out.moments.first
                         out.selected = jump ? Set([newest?.id].compactMap { $0 }) : wanted.intersection(out.moments.map(\.id))
@@ -103,7 +112,7 @@ import SwiftUI
                     if words(l.lines) != words(lines) { chosen = [] }
                     (info, lines) = (l.info, l.lines)
                 }
-                (moments, files, canUndoRestore) = (l.moments, l.files, l.canUndo)
+                (moments, restored, files, canUndoRestore) = (l.moments, l.restored, l.files, l.canUndo)
                 if let r = l.report { report = r } else if label != nil { report = nil }
             }
             if let go = next { next = nil; go() }
@@ -158,8 +167,11 @@ import SwiftUI
             }
         }
     }
-    func undoRestore() { perform("Undoing the restore…") { try $0.undoRestore() } }
+    func undoRestore() { perform("Undoing Restore…") { try $0.undoRestore() } }
 }
+
+/// Quiet text that still reads well: the system's own secondary color has a contrast of only 3.9:1 on white.
+private extension Text { func quiet() -> some View { foregroundStyle(.primary.opacity(0.75)) } }
 
 struct MainView: View {
     @ObservedObject var model: Model
@@ -181,10 +193,10 @@ struct MainView: View {
             Image(systemName: "arrow.uturn.backward.circle.fill").font(.system(size: 64)).foregroundStyle(.tint)
             Text("An undo button for AI agents").font(.largeTitle.bold())
             Text("Agent Undo quietly remembers how your folders looked.\nIf an agent deletes or scrambles something, put it back in one click.")
-                .multilineTextAlignment(.center).foregroundStyle(.secondary)
+                .quiet().multilineTextAlignment(.center)
             Button("Protect Desktop and Documents") { model.protectUsual() }.controlSize(.large).buttonStyle(.borderedProminent).padding(.top, 6)
             Button("Choose Other Folders…") { model.chooseFolders() }
-            Text("Everything stays on this Mac. It is not a backup: the history is on the same disk.\nDownloaded libraries (node_modules, .venv) are left out.").multilineTextAlignment(.center).font(.caption).foregroundStyle(.secondary)
+            Text("Everything stays on this Mac. It is not a backup: the history is on the same disk.\nDownloaded libraries (node_modules, .venv) are left out.").font(.caption).quiet().multilineTextAlignment(.center)
             if let e = model.error { Text(e).foregroundStyle(.red).multilineTextAlignment(.center) }
         }.padding(40).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -194,7 +206,7 @@ struct MainView: View {
             Image(systemName: model.on && model.problem == nil ? "checkmark.shield.fill" : "shield.slash").font(.title2).foregroundStyle(model.on && model.problem == nil ? .green : .orange)
             VStack(alignment: .leading, spacing: 2) {
                 Text((model.on ? "Protecting " : "Paused: ") + model.config.folders.map(lastName).joined(separator: ", ")).font(.headline).lineLimit(1)
-                Text("\(model.files) files · a week of history, less if the disk runs low").font(.callout).foregroundStyle(.secondary)
+                Text("\(model.files) files · a week of history, less if the disk runs low").font(.callout).quiet()
             }
             Spacer()
             Button(model.config.paused ? "Resume" : "Pause") { model.togglePause() }
@@ -206,22 +218,25 @@ struct MainView: View {
         if model.moments.isEmpty {
             VStack(spacing: 8) {
                 Image(systemName: "clock").font(.system(size: 30)).foregroundStyle(.secondary)
-                Text("Nothing has changed yet").foregroundStyle(.secondary)
+                Text("Nothing has changed yet").quiet()
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            List(model.moments, selection: $model.selected) { m in
+            ScrollViewReader { scroll in List(model.moments, selection: $model.selected) { m in
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text(m.time.formatted(date: Calendar.current.isDateInToday(m.time) ? .omitted : .abbreviated, time: .shortened)).fontWeight(.semibold)
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(m.summary).fontWeight(.semibold).lineLimit(2)
                         Spacer()
-                        if m.byUndo { Image(systemName: "arrow.uturn.backward").foregroundStyle(.secondary).help("Includes an undo you made") }
-                        else if m.alarming { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red).accessibilityLabel(m.manyDeleted ? "Many files deleted" : "Many files overwritten") }
+                        if model.restored[m.id] == nil, m.alarming { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red).accessibilityLabel(m.manyDeleted ? "Many files deleted" : "Many files overwritten") }
                     }
-                    Text(m.summary).lineLimit(1)
-                    Text(m.names.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    if !m.agents.isEmpty { Text(m.agents.joined(separator: ", ") + " running").font(.caption).foregroundStyle(.secondary).lineLimit(1).help("Running at the time. macOS does not reveal which app made a change.") }
-                }.padding(.vertical, 3)
-            }.listStyle(.sidebar).help("Shift-click to undo several moments together")
+                    Text(model.time(m) + (m.byUndo ? " · you restored" : "")).font(.callout).quiet()
+                    Text(m.names.joined(separator: ", ")).font(.caption).quiet().lineLimit(1)
+                    if let all = model.restored[m.id] {
+                        HStack(spacing: 4) { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green); Text(all ? "Restored" : "Partly restored").quiet() }.font(.caption)
+                    } else if m.alarming, !m.agents.isEmpty { Text(m.agents.joined(separator: ", ") + " running").font(.caption).quiet().lineLimit(2) }
+                }.padding(.vertical, 3).help(m.summary + (m.agents.isEmpty ? "" : "\n\(m.agents.joined(separator: ", ")) running at the time. macOS does not reveal which app made a change."))
+            }.listStyle(.sidebar)
+                // A new moment is added above what is on screen, so bring it into view.
+                .onChange(of: model.selected) { now in if now.count == 1, let id = now.first { DispatchQueue.main.async { scroll.scrollTo(id) } } } }
         }
     }
 
@@ -232,7 +247,7 @@ struct MainView: View {
             if model.lines.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "checkmark.shield").font(.system(size: 40)).foregroundStyle(.secondary)
-                    Text(model.moments.isEmpty ? "All quiet. Changes will appear here." : "Choose a moment on the left.").foregroundStyle(.secondary)
+                    Text(model.moments.isEmpty ? "All quiet. Changes will appear here." : "Choose a moment on the left.").quiet()
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 if !model.pending.isEmpty { Text(headline(model.pending.map(\.change))).font(.title3.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 12) }
@@ -247,10 +262,10 @@ struct MainView: View {
     @ViewBuilder func outcome(_ r: Report) -> some View {
         if let why = r.stopped { banner(.orange, "externaldrive.badge.exclamationmark", why) {} }
         else if r.undoing { banner(.blue, "arrow.uturn.forward.circle.fill", "Restore undone. The files are as they were before it.") {} }
-        else if r.files > 0 { banner(.green, "checkmark.circle.fill", (model.pending.isEmpty ? "Everything is back. " : "") + "\(r.files) change\(r.files == 1 ? "" : "s") undone.") { if model.canUndoRestore { Button("Undo the Restore") { model.undoRestore() } } } }
+        else if r.files > 0 { banner(.green, "checkmark.circle.fill", (model.pending.isEmpty ? "Everything is back. " : "") + "\(r.files) change\(r.files == 1 ? "" : "s") reversed.") { if model.canUndoRestore { Button("Undo Restore") { model.undoRestore() } } } }
         if !r.newer.isEmpty {
-            banner(.orange, "hand.raised.fill", "\(r.newer.count) left alone because they changed again later.") {
-                if !r.undoing { Button("Replace Them Too") { model.restore(replaceNewer: true) }.help("Your current versions are saved first.") }
+            banner(.orange, "hand.raised.fill", r.newer.count == 1 ? "1 file was left alone because it changed again later." : "\(r.newer.count) files were left alone because they changed again later.") {
+                if !r.undoing { Button(r.newer.count == 1 ? "Replace It Too" : "Replace Them Too") { model.restore(replaceNewer: true) }.help("Your current versions are saved first.") }
             }
         }
         if let f = r.failed.first { banner(.red, "exclamationmark.triangle.fill", "Could not restore \(f)" + (r.failed.count > 1 ? " and \(r.failed.count - 1) more" : "")) {} }
@@ -270,12 +285,15 @@ struct MainView: View {
             Image(systemName: l.icon).foregroundStyle(done ? .secondary : l.color).font(.title3).frame(width: 22)
             VStack(alignment: .leading, spacing: 1) {
                 Text("\(lines.count) files in \(lastName(parent(c.path)))").fontWeight(.medium).lineLimit(1)
-                Text("\(lastName(c.from ?? c.path)), \(lastName(lines[1].change.from ?? lines[1].change.path)) …").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text("\(lastName(c.from ?? c.path)), \(lastName(lines[1].change.from ?? lines[1].change.path)) …").font(.caption).quiet().lineLimit(1)
             }
             Spacer()
-            if done { Label("Undone", systemImage: "checkmark").foregroundStyle(.green) } else { Text(l.word).foregroundStyle(l.color) }
-        }.padding(.vertical, 3).opacity(done ? 0.6 : 1)
+            if done { restoredMark } else { Text(l.word) }
+        }.padding(.vertical, 3).alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
     }
+
+    /// Status words are in the normal text color, only the icon is colored: green or orange letters are too faint to read.
+    var restoredMark: some View { Label { Text("Restored") } icon: { Image(systemName: "checkmark").foregroundStyle(.green) } }
 
     func look(_ c: Change) -> (icon: String, color: Color, word: String) {
         let folder = c.isFolder ? " folder" : ""
@@ -297,31 +315,30 @@ struct MainView: View {
             Image(systemName: look.icon).foregroundStyle(line.state == .restored ? .secondary : look.color).font(.title3).frame(width: 22)
             VStack(alignment: .leading, spacing: 1) {
                 Text(lastName(c.path)).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                Text(place).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                Text(place).font(.caption).quiet().lineLimit(1).truncationMode(.middle)
             }
             Spacer()
             if c.kind != .created && (!c.isFolder || c.whole && c.files > 0) {
                 Button { model.showOld(c) } label: { Image(systemName: "eye") }.buttonStyle(.borderless)
                     .help("Look at the version from before").accessibilityLabel("Look at the old version of \(lastName(c.from ?? c.path))")
             }
-            if c.whole { Text("\(c.files) file\(c.files == 1 ? "" : "s")").foregroundStyle(.secondary) }
+            if c.whole { Text("\(c.files) file\(c.files == 1 ? "" : "s")").quiet() }
             switch line.state {
-            case .restored: Label("Undone", systemImage: "checkmark").foregroundStyle(.green)
-            case .newer: Text("Changed again since").foregroundStyle(.orange)
-            case .changed: Text(look.word).foregroundStyle(look.color)
+            case .restored: restoredMark
+            case .newer: Label { Text("Changed again since") } icon: { Image(systemName: "hand.raised.fill").foregroundStyle(.orange) }
+            case .changed: Text(look.word)
             }
-        }.padding(.vertical, 3).opacity(line.state == .restored ? 0.6 : 1)
+        }.padding(.vertical, 3).alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
     }
 
     var footer: some View {
         HStack {
-            Text("Every change made then, including your own. Later work is kept.").font(.caption).foregroundStyle(.secondary)
+            Text("Every change made then, including your own. Later work is kept.").font(.caption).quiet()
             Spacer()
             if let b = model.busy, !b.isEmpty { ProgressView().controlSize(.small); Text(b) }
             Button { model.restore() } label: {
-                Label(model.chosen.isEmpty ? "Undo All of This" : "Undo \(model.chosen.count) Selected", systemImage: "arrow.uturn.backward").font(.headline).padding(.horizontal, 6)
-            }.controlSize(.large).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                .disabled(model.pending.isEmpty || model.busy ?? "" != "")
+                Label(model.chosen.isEmpty ? "Restore All" : "Restore \(model.chosen.count) Selected", systemImage: "arrow.uturn.backward").font(.headline).padding(.horizontal, 6)
+            }.controlSize(.large).buttonStyle(.borderedProminent).disabled(!model.canRestore)
         }.padding(14)
     }
 }
@@ -335,31 +352,28 @@ struct AlarmView: View {
                 Image(systemName: moment.manyDeleted ? "trash.circle.fill" : "pencil.circle.fill").font(.system(size: 34)).foregroundStyle(.red)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(moment.manyDeleted ? "\(moment.deleted) files were just deleted" : "\(moment.edited ?? 0) files were just overwritten").font(.headline)
-                    Text(moment.names.joined(separator: ", ")).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                    if !moment.agents.isEmpty { Text(moment.agents.joined(separator: ", ") + " running").font(.callout).foregroundStyle(.secondary).lineLimit(2) }
+                    Text(moment.names.joined(separator: ", ")).font(.callout).quiet().lineLimit(1)
+                    if !moment.agents.isEmpty { Text(moment.agents.joined(separator: ", ") + " running").font(.callout).quiet().lineLimit(2) }
                 }
             }
-            Text("Undo reverses all of it: \(moment.summary). Later work is kept.").font(.callout).fixedSize(horizontal: false, vertical: true)
+            Text("Restore reverses all of it: \(moment.summary). Later work is kept.").font(.callout).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("It Was Me", action: close); Spacer()
                 Button("Show", action: show)
                 // Drawn by hand: a system button would be grey because this panel never takes the keyboard.
-                Button(action: undo) { Label("Undo", systemImage: "arrow.uturn.backward").fontWeight(.semibold).foregroundStyle(.white).padding(.horizontal, 12).padding(.vertical, 5).background(Color.accentColor, in: Capsule()) }.buttonStyle(.plain)
+                Button(action: undo) { Label("Restore", systemImage: "arrow.uturn.backward").fontWeight(.semibold).foregroundStyle(.white).padding(.horizontal, 12).padding(.vertical, 5).background(Color.accentColor, in: Capsule()) }.buttonStyle(.plain)
             }
         }.padding(16).frame(width: 360).ignoresSafeArea()
     }
 }
 
-@MainActor private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+@MainActor private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, NSMenuItemValidation {
     let model: Model
     var window: NSWindow!, panel: NSPanel?, status: NSStatusItem!
     init(_ store: Store) { model = Model(store) }
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        let bar = NSMenu(), item = NSMenuItem(), sub = NSMenu()
-        sub.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        sub.addItem(withTitle: "Quit Agent Undo", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        item.submenu = sub; bar.addItem(item); NSApp.mainMenu = bar
+        buildMenus()
 
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         status.button?.image = NSImage(systemSymbolName: "arrow.uturn.backward.circle", accessibilityDescription: "Agent Undo")
@@ -380,6 +394,43 @@ struct AlarmView: View {
     func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool { open(); return true }
     func applicationDidBecomeActive(_ n: Notification) { if window?.isVisible == true { model.load() } }
 
+    private func buildMenus() {
+        let bar = NSMenu()
+        func menu(_ title: String, _ items: [NSMenuItem]) -> NSMenu {
+            let top = NSMenuItem(), sub = NSMenu(title: title)
+            items.forEach(sub.addItem); top.submenu = sub; bar.addItem(top)
+            return sub
+        }
+        func item(_ title: String, _ action: Selector, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command, mine: Bool = false) -> NSMenuItem {
+            let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            i.keyEquivalentModifierMask = modifiers; if mine { i.target = self }
+            return i
+        }
+        _ = menu("Agent Undo", [
+            item("About Agent Undo", #selector(NSApplication.orderFrontStandardAboutPanel(_:))), .separator(),
+            item("Change Folders…", #selector(changeFolders), mine: true), item("Pause", #selector(pause), mine: true), .separator(),
+            item("Hide Agent Undo", #selector(NSApplication.hide(_:)), "h"), item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
+            item("Show All", #selector(NSApplication.unhideAllApplications(_:))), .separator(),
+            item("Quit Agent Undo", #selector(NSApplication.terminate(_:)), "q")])
+        _ = menu("File", [item("Restore All", #selector(restore), mine: true), .separator(), item("Close Window", #selector(NSWindow.performClose(_:)), "w")])
+        _ = menu("Edit", [item("Undo Restore", #selector(undoRestore), "z", mine: true)])
+        NSApp.windowsMenu = menu("Window", [item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), item("Zoom", #selector(NSWindow.performZoom(_:))), .separator(), item("Show Agent Undo", #selector(open), "0", mine: true)])
+        NSApp.mainMenu = bar
+    }
+    func validateMenuItem(_ i: NSMenuItem) -> Bool {
+        switch i.action {
+        case #selector(restore):
+            i.title = model.chosen.isEmpty ? "Restore All" : "Restore \(model.chosen.count) Selected"
+            return window.isVisible && model.canRestore
+        case #selector(undoRestore): return window.isVisible && model.canUndoRestore && (model.busy ?? "").isEmpty
+        case #selector(pause): i.title = model.config.paused ? "Resume" : "Pause"; return !model.config.folders.isEmpty
+        default: return true
+        }
+    }
+    @objc func restore() { model.restore() }
+    @objc func undoRestore() { model.undoRestore() }
+    @objc func changeFolders() { open(); model.chooseFolders() }
+
     @objc func open() { NSApp.setActivationPolicy(.regular); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
     func windowWillClose(_ n: Notification) { if n.object as? NSWindow === window { NSApp.setActivationPolicy(.accessory) } }  // keeps watching
 
@@ -390,7 +441,7 @@ struct AlarmView: View {
         add(model.problem != nil ? "Not protecting: open for details" : model.config.folders.isEmpty ? "Not set up yet" : model.config.paused ? "Paused" : "Protecting \(names)", nil)
         menu.addItem(.separator())
         for m in model.moments.prefix(5) {
-            let i = menu.addItem(withTitle: "\(m.time.formatted(date: .omitted, time: .shortened))  \(m.summary)", action: #selector(showMoment(_:)), keyEquivalent: "")
+            let i = menu.addItem(withTitle: "\(model.time(m))  \(m.summary)\(model.restored[m.id] == nil ? "" : " ✓")", action: #selector(showMoment(_:)), keyEquivalent: "")
             i.target = self; i.representedObject = m.id
         }
         if !model.moments.isEmpty { menu.addItem(.separator()) }
@@ -437,6 +488,10 @@ struct AlarmView: View {
         guard let script = ProcessInfo.processInfo.environment["AGENT_UNDO_REHEARSE"] else { return }
         func draw(_ w: NSWindow?, _ file: String) {
             guard let view = w?.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { print("nothing to draw for \(file)"); return }
+            // The window's own background is not part of its content, so paint it first.
+            NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: image)
+            view.effectiveAppearance.performAsCurrentDrawingAppearance { NSColor.windowBackgroundColor.setFill(); view.bounds.fill() }
+            NSGraphicsContext.restoreGraphicsState()
             view.cacheDisplay(in: view.bounds, to: image)
             try? image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: file))
         }
@@ -452,6 +507,11 @@ struct AlarmView: View {
                 case "panelundo": (panel?.contentView as? NSHostingView<AlarmView>)?.rootView.undo()
                 case "everything": model.restore()
                 case "undo": model.undoRestore()
+                case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+                case "size": let p = arg.split(separator: "x").compactMap { Double($0) }; window.setContentSize(NSSize(width: p[0], height: p[1]))
+                case "return": if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36) { _ = window.performKeyEquivalent(with: e); window.sendEvent(e) }
+                case "menus":
+                    for m in NSApp.mainMenu!.items { m.submenu!.update(); print(m.submenu!.title, m.submenu!.items.filter { !$0.isSeparatorItem }.map { "\($0.title)\($0.isEnabled ? "" : " (off)")" }) }
                 case "old":
                     guard let c = model.lines.first(where: { lastName($0.change.path) == arg })?.change else { print("no line \(arg)"); break }
                     model.showOld(c)

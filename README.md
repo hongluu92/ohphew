@@ -4,8 +4,9 @@
 
 An agent wipes a folder. You click once. Everything is back.
 
-![An agent deleted the photos and invoices](docs/1-agent-wiped-it.png)
-![One click later](docs/2-everything-is-back.png)
+![An alert says that 132 files were just deleted](docs/1-alert.png)
+![The window shows what changed](docs/2-what-changed.png)
+![One click later everything is back](docs/3-everything-is-back.png)
 
 Status: prototype. Do not rely on it as your only copy of anything.
 
@@ -22,20 +23,30 @@ Needs macOS 13 or later and Apple's command line tools (`xcode-select --install`
 ## Use it
 
 ```sh
-swift build -c release
-.build/release/agent-undo ui                 # the window
-.build/release/agent-undo start ~/Projects   # or the command line
-.build/release/agent-undo changes
-.build/release/agent-undo restore --all      # or: restore PATH...
-.build/release/agent-undo undo-restore
+./make-app.sh      # builds "dist/Agent Undo.app": open it and choose folders
 ```
+
+The app keeps watch from the menu bar. It remembers a week of changes, warns when many files are deleted or overwritten at once, shows the old version of a file, and restores one moment without touching later work.
+
+The same from the command line:
+
+```sh
+swift build -c release
+.build/release/agent-undo watch ~/Projects            # keep a history; Ctrl-C stops
+.build/release/agent-undo history                     # the moments when something changed
+.build/release/agent-undo restore --at last --all     # or: --at ID PATH...
+.build/release/agent-undo undo-restore --at last
+```
+
+Or with one restore point that you set yourself: `start FOLDER`, `changes`, `stop`, `restore --all`, `undo-restore`. See `agent-undo help`.
 
 It looks at the files, not at the agent, so it should work with any of them, including desktop agents that click around. So far it has been tried with Claude Code.
 
 ## How it works
 
-- **Start** makes a copy-on-write clone of the chosen folders. File data is shared with the originals, so 100,000 files take about 3 seconds and 33 MB.
-- **Agent is done** makes a second clone. Anything edited after that is yours and is kept.
+- **When files change** and things calm down, the app makes a copy-on-write clone of the chosen folders. File data is shared with the originals, so 100,000 files take about 3 seconds and 33 MB.
+- **Two clones in a row** are one moment. Restoring it keeps everything that was edited after it.
+- **History** keeps everything from the last day, then one clone an hour for a week, and less if the disk runs low.
 - **Restore** swaps items back one atomic rename at a time. Nothing is deleted: what a restore displaces is kept, so the restore can be undone too. If it is interrupted, the next command finishes it.
 - **Newer work wins.** A file that changed after the agent finished is left alone and reported, unless you ask to replace it (your version is saved first).
 
@@ -45,11 +56,11 @@ No admin password, no account, no network access, no dependencies. Copies live i
 
 - **It cannot tell who made a change.** Edits you or another app make while a session runs are listed together with the agent's. macOS reveals that only to approved security software.
 - **It cannot undo anything outside your chosen folders** or outside this Mac: sent email, payments, posts, databases, other apps' cloud data. Restoring a file in a synced folder syncs the restored version.
-- Only what existed when you pressed Start is protected. Between Start and Restore there is one restore point, not a full history.
+- Only what existed at the last clone is protected. A file that was made and deleted again within seconds may be missed.
 - It is not a backup. The copies are on the same disk. They are closed (no permissions) whenever Agent Undo is not using them, so an accidental `rm -rf` of your home folder leaves them behind, but a program running as you could still open and delete them on purpose, or hit the moment they are in use.
 - Downloaded libraries (`node_modules`, and `.venv` or `venv` made by Python) are not protected: install them again. Build folders are protected like everything else.
 - The folders must be on the same disk as the storage. Your whole home folder cannot be chosen, only folders inside it.
-- Space used by files the agent deleted is not freed until you forget the session.
+- Space used by deleted files is freed only when their moment leaves the history, or when you `forget` a session you started by hand.
 - Files that exist only in iCloud may not be protected. Folders in active use (databases, photo libraries) are not copied at one single instant.
 - Hard links come back as separate files.
 

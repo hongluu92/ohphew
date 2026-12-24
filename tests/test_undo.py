@@ -524,6 +524,13 @@ class Guard(Watched):
         self.sample(); self.cli("start", self.w); self.cli("restore", self.w + "/nothing", code=1)
         for n in ("sessions", "undos", "checkpoints"): self.assertEqual(os.stat(f"{self.home}/{n}.noindex").st_mode & 0o777, 0, n)
 
+    def test_history_says_what_was_restored(self):
+        self.sample(); self.watch(self.w); marks = lambda: [("partly" if "partly restored" in l else "all" if "✓ restored" in l else "") for l in self.cli("history").splitlines()]
+        self.moment(lambda: shutil.rmtree(self.w + "/Invoices")); m = self.history()[0]["id"]; self.assertEqual(marks(), [""])
+        self.moment(lambda: self.cli("restore", "--at", m, self.w + "/Invoices/summary.txt")); self.assertEqual(marks(), ["", "partly"])
+        self.moment(lambda: self.cli("restore", "--at", m, "--all")); self.assertEqual(marks(), ["", "", "all"])
+        self.moment(lambda: self.cli("undo-restore", "--at", "last")); self.assertEqual(marks()[-1], "partly")
+
     def test_many_overwritten_files_raise_the_alarm(self):
         for i in range(40): self.write(f"reports/{i}.txt", f"report {i}")
         self.sample(); before = describe(self.w); p = self.watch(self.w)

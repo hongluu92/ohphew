@@ -27,6 +27,8 @@ struct Report: Codable {
     var failed: [String] = []
     var stopped: String?         // why the restore ended early
     var undoing = false
+    var everything: Bool?        // the whole moment was asked for, not just some files
+    var complete: Bool { everything == true && newer.isEmpty && failed.isEmpty && stopped == nil }
 }
 
 /// One restore (or one undo of a restore), kept in its own folder: plan.json, journal, report.json and the displaced items.
@@ -263,7 +265,7 @@ extension Session {
     }
 
     private func plan(_ chosen: [Change], _ r: Review, _ dir: String, _ force: Bool, everything: Bool) -> Transaction.Plan {
-        var report = Report()
+        var report = Report(everything: everything)
         var early: [Step] = [], folders: [Step] = [], moves: [Step] = [], swaps: [Step] = [], takes: [Step] = [], puts: [Step] = [], empties: [Step] = [], late: [Step] = []
         var parents = Set<String>(), planned = Set<String>()
 

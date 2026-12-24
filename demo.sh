@@ -6,12 +6,14 @@
 set -e
 cd "$(dirname "$0")"
 D=/private/tmp/agent-undo-demo; F="$D/Family Files"; export AGENT_UNDO_HOME="$D/storage"
+# The app closes its storage while it is not using it, so open the demo's own before deleting it.
+remove() { chmod u+rwx "$D"/storage/*.noindex 2>/dev/null || true; rm -rf "$D"; }
 case "$1" in
 wipe)
   cd "$F"; rm -rf Photos "Hoá đơn 2025"; echo "TODO" > "Wedding speech.txt"; mv Recipes Misc; echo "Cleaned up!" > SUMMARY.md; echo "The agent has 'cleaned up' $F";;
-clean) pkill -f "Agent Undo.app/Contents/MacOS/agent-undo ui" || true; rm -rf "$D";;
+clean) pkill -f "Agent Undo.app/Contents/MacOS/agent-undo ui" || true; remove;;
 *)
-  rm -rf "$D"; mkdir -p "$F/Photos/2024 Đà Lạt" "$F/Photos/2025 Beach" "$F/Hoá đơn 2025" "$F/Recipes" "$F/Old backup"
+  remove; mkdir -p "$F/Photos/2024 Đà Lạt" "$F/Photos/2025 Beach" "$F/Hoá đơn 2025" "$F/Recipes" "$F/Old backup"
   cd "$F"; for i in $(seq 1 60); do head -c 20000 /dev/urandom > "Photos/2024 Đà Lạt/IMG_$i.jpg"; head -c 20000 /dev/urandom > "Photos/2025 Beach/IMG_$i.jpg"; done
   for m in $(seq 1 12); do echo "Tiền điện tháng $m: $((m * 41000)) đ" > "Hoá đơn 2025/Tháng $m.txt"; done
   for r in "Phở bò" "Bánh mì" "Pancakes"; do echo "$r: mix, cook, eat." > "Recipes/$r.txt"; done

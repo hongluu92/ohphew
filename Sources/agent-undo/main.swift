@@ -112,12 +112,12 @@ func run(_ input: [String]) throws -> Int32 {
             describe(r)
             return r.failed.isEmpty && r.newer.isEmpty && r.stopped == nil ? 0 : 2
         case "history":
-            let moments = history.moments()
+            let moments = history.moments(), restored = history.restored()
             if json { say(String(decoding: try JSONEncoder().encode(moments), as: UTF8.self)); break }
             if moments.isEmpty { say("Nothing has changed yet.") }
             for m in moments {
-                let who = m.byUndo ? "  (you pressed undo)" : m.agents.isEmpty ? "" : "  (\(m.agents.joined(separator: ", ")) running)"
-                say("\(m.id)  \(m.summary): \(m.names.joined(separator: ", "))\(who)")
+                let who = m.byUndo ? "  (you restored)" : m.agents.isEmpty ? "" : "  (\(m.agents.joined(separator: ", ")) running)"
+                say("\(m.id)  \(m.summary): \(m.names.joined(separator: ", "))\(who)\(restored[m.id].map { $0 ? "  ✓ restored" : "  ✓ partly restored" } ?? "")")
             }
         case "sessions":
             for s in store.all() { say("\(s.info.id)  \(s.info.stopped == nil ? "running" : "stopped")  \(s.info.files) files  \(s.info.folders.map(pretty).joined(separator: ", "))") }

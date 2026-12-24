@@ -118,6 +118,17 @@ final class History {
             .max { (lookup($0.dir + "/report.json")?.mtime ?? 0) < (lookup($1.dir + "/report.json")?.mtime ?? 0) }
     }
     var canUndoRestore: Bool { latestRestore() != nil }
+    /// Moments with a restore that still stands: true when all of it came back, false when only some of it did.
+    func restored() -> [String: Bool] {
+        var out: [String: Bool] = [:]
+        let all = moments()
+        for t in undos() where !t.undone {
+            guard let r = t.report, !r.undoing, r.files > 0 else { continue }
+            let ends = t.session.info.id.split(separator: "_").map(String.init)
+            for m in all where m.id > ends[0] && m.id <= ends[1] { out[m.id] = out[m.id] == true || r.complete }
+        }
+        return out
+    }
     func undoRestore(replaceNewer: Bool = false) throws -> Report {
         guard let t = latestRestore() else { throw Failure("There is no restore to undo.") }
         return try t.session.undoRestore(replaceNewer: replaceNewer)
