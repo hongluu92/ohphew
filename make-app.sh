@@ -2,7 +2,7 @@
 # Builds "dist/Agent Undo.app". Signed only for this Mac (ad hoc), so it is not ready to be handed out.
 set -e
 cd "$(dirname "$0")"; swift build -c release 2>&1 | grep -E "error|Complete|complete"
-A="dist/Agent Undo.app"; rm -rf "$A"; mkdir -p "$A/Contents/MacOS"; cp .build/release/agent-undo "$A/Contents/MacOS/"
+A="dist/Agent Undo.app"; rm -rf "$A"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"; cp AppIcon.icns "$A/Contents/Resources/"; cp .build/release/agent-undo "$A/Contents/MacOS/"
 cat > "$A/Contents/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -10,6 +10,7 @@ cat > "$A/Contents/Info.plist" <<'P'
 <key>CFBundleIdentifier</key><string>local.agent-undo.prototype</string>
 <key>CFBundleName</key><string>Agent Undo</string>
 <key>CFBundleExecutable</key><string>agent-undo</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.2</string>
 <key>CFBundleVersion</key><string>2</string>

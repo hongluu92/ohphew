@@ -1,5 +1,6 @@
 // The app: a menu bar icon that keeps watch, a window with a timeline, and a small panel when many files vanish at once.
 import AppKit
+import Combine
 import QuickLook
 import ServiceManagement
 import SwiftUI
@@ -164,7 +165,7 @@ import SwiftUI
         panel.directoryURL = URL(fileURLWithPath: NSHomeDirectory())
         if panel.runModal() == .OK { add(panel.urls.map(\.path)) }
     }
-    static let isApp = Bundle.main.bundlePath.hasSuffix(".app")
+    static let isApp = Bundle.main.bundlePath.hasSuffix(".app") && ProcessInfo.processInfo.environment["AGENT_UNDO_REHEARSE"] == nil  // a rehearsal must not touch the login items
     func refreshLogin() { startsAtLogin = !Self.isApp || SMAppService.mainApp.status == .enabled }
     func setLogin(_ on: Bool) {
         guard Self.isApp else { return }
@@ -217,29 +218,14 @@ import SwiftUI
 /// Quiet text that still reads well: the system's own secondary color has a contrast of only 3.9:1 on white.
 private extension Text { func quiet() -> some View { foregroundStyle(.primary.opacity(0.75)) } }
 
-struct MainView: View {
+/// Shown until there is a folder to protect.
+struct WelcomeView: View {
     @ObservedObject var model: Model
     @State private var atLogin = true
-    @State private var showGaps = false
 
     var body: some View {
-        Group {
-            if model.config.folders.isEmpty { welcome } else {
-                VStack(spacing: 0) {
-                    header; Divider()
-                    if let p = model.problem { banner(.red, "exclamationmark.triangle.fill", p) {} }
-                    HStack(spacing: 0) { timeline.frame(width: 250); Divider(); detail }
-                }
-            }
-        }.frame(minWidth: 820, minHeight: 500)
-            .sheet(isPresented: $model.showFolders) { folderList }
-            .dropDestination(for: URL.self) { urls, _ in model.add(urls.map(\.path)); model.showFolders = true; return true }
-            .quickLookPreview($model.preview, in: model.previews)
-    }
-
-    var welcome: some View {
         VStack(spacing: 14) {
-            Image(systemName: "arrow.uturn.backward.circle.fill").font(.system(size: 64)).foregroundStyle(.tint)
+            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 96, height: 96).accessibilityHidden(true)
             Text("An undo button for AI agents").font(.largeTitle.bold())
             Text("Agent Undo quietly remembers how your folders looked.\nIf an agent deletes or scrambles something, put it back in one click.")
                 .quiet().multilineTextAlignment(.center)
@@ -249,24 +235,67 @@ struct MainView: View {
             Text("Everything stays on this Mac. It is not a backup: the history is on the same disk.\nDownloaded libraries (node_modules, .venv) are left out.").font(.caption).quiet().multilineTextAlignment(.center)
             if let e = model.error { Text(e).foregroundStyle(.red).multilineTextAlignment(.center) }
         }.padding(40).frame(maxWidth: .infinity, maxHeight: .infinity)
+            .dropDestination(for: URL.self) { urls, _ in model.add(urls.map(\.path)); return true }
     }
+}
 
-    var header: some View {
-        HStack {
-            Image(systemName: !model.on || model.problem != nil ? "shield.slash" : model.gaps == nil ? "checkmark.shield.fill" : "exclamationmark.shield.fill").font(.title2).foregroundStyle(model.on && model.problem == nil && model.gaps == nil ? .green : .orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text((model.on ? "Protecting " : "Paused: ") + model.folders.map(lastName).joined(separator: ", ")).font(.headline).lineLimit(1)
-                Text("\(model.files) files · up to a week of history, using about \(ByteCountFormatter.string(fromByteCount: model.size, countStyle: .file))").font(.callout).quiet()
-                    .help("Old versions of changed and deleted files, plus a little for every copy. The oldest go first when the disk runs low.")
-                if let gaps = model.gaps {
-                    Button(gaps + "…") { showGaps = true }.buttonStyle(.link).popover(isPresented: $showGaps) { gapList }
+/// The sidebar: the moments when something changed.
+struct TimelineView: View {
+    @ObservedObject var model: Model
+    var body: some View {
+        if model.moments.isEmpty {
+            VStack(spacing: 8) {
+                Image(systemName: "clock").font(.system(size: 30)).foregroundStyle(.secondary)
+                Text("Nothing has changed yet").quiet()
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollViewReader { scroll in List(model.moments, selection: $model.selected) { m in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(m.summary).fontWeight(.semibold).lineLimit(2).foregroundStyle(.primary.opacity(0.9))  // plain text fades too much in a window that is not in front
+                        Spacer()
+                        if model.restored[m.id] == nil, m.alarming { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red).accessibilityLabel(m.manyDeleted ? "Many files deleted" : "Many files overwritten") }
+                    }
+                    Text(model.time(m) + (m.byUndo ? " · you restored" : "")).font(.callout).quiet()
+                    Text(m.names.joined(separator: ", ")).font(.caption).quiet().lineLimit(1)
+                    if let all = model.restored[m.id] {
+                        HStack(spacing: 4) { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green); Text(all ? "Restored" : "Partly restored").quiet() }.font(.caption)
+                    } else if m.alarming, !m.agents.isEmpty { Text(m.agents.joined(separator: ", ") + " running").font(.caption).quiet().lineLimit(2) }
+                }.padding(.vertical, 3).help(m.summary + (m.agents.isEmpty ? "" : "\n\(m.agents.joined(separator: ", ")) running at the time. macOS does not reveal which app made a change."))
+            }.listStyle(.sidebar)
+                // A new moment is added above what is on screen, so bring it into view.
+                .onChange(of: model.moments.first?.id) { top in
+                    if let top, model.moments.prefix(3).contains(where: { model.selected.contains($0.id) }) { DispatchQueue.main.async { scroll.scrollTo(top, anchor: .top) } }
                 }
-                if !model.startsAtLogin { Button("Protection stops when you restart. Open at Login") { model.setLogin(true) }.buttonStyle(.link) }
+                .onChange(of: model.selected) { now in if now.count == 1, let id = now.first { DispatchQueue.main.async { scroll.scrollTo(id) } } } }
+        }
+    }
+}
+
+/// The large part of the window: what changed in the chosen moment.
+struct DetailView: View {
+    @ObservedObject var model: Model
+    @State private var showGaps = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let p = model.problem { banner(.red, "exclamationmark.triangle.fill", p) {} }
+            if model.config.paused { banner(.orange, "pause.circle.fill", "Paused. Changes are not being recorded.") { Button("Resume") { model.togglePause() } } }
+            if let gaps = model.gaps {
+                notice(gaps) { Button("Show…") { showGaps = true }.popover(isPresented: $showGaps) { gapList } }
             }
-            Spacer()
-            Button(model.config.paused ? "Resume" : "Pause") { model.togglePause() }
-            Button("Folders…") { model.error = nil; model.showFolders = true }
-        }.padding(14)
+            if !model.startsAtLogin { notice("Protection stops when you restart.") { Button("Open at Login") { model.setLogin(true) } } }
+            detail
+        }.sheet(isPresented: $model.showFolders) { folderList }
+            .dropDestination(for: URL.self) { urls, _ in model.add(urls.map(\.path)); model.showFolders = true; return true }
+            .quickLookPreview($model.preview, in: model.previews)
+    }
+    /// Something worth knowing that is not an emergency.
+    func notice(_ text: String, @ViewBuilder button: () -> some View) -> some View {
+        VStack(spacing: 0) {
+            HStack { Image(systemName: "info.circle").foregroundStyle(.orange); Text(text).font(.callout); Spacer(); button().controlSize(.small) }.padding(.horizontal, 16).padding(.vertical, 6)
+            Divider()
+        }
     }
 
     var folderList: some View {
@@ -314,32 +343,6 @@ struct MainView: View {
                 if n.skipped.count > 12 { Text("… and \(n.skipped.count - 12) more").font(.caption) }
             }
         }.frame(width: 360, alignment: .leading).padding(16)
-    }
-
-    @ViewBuilder var timeline: some View {
-        if model.moments.isEmpty {
-            VStack(spacing: 8) {
-                Image(systemName: "clock").font(.system(size: 30)).foregroundStyle(.secondary)
-                Text("Nothing has changed yet").quiet()
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            ScrollViewReader { scroll in List(model.moments, selection: $model.selected) { m in
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(m.summary).fontWeight(.semibold).lineLimit(2)
-                        Spacer()
-                        if model.restored[m.id] == nil, m.alarming { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red).accessibilityLabel(m.manyDeleted ? "Many files deleted" : "Many files overwritten") }
-                    }
-                    Text(model.time(m) + (m.byUndo ? " · you restored" : "")).font(.callout).quiet()
-                    Text(m.names.joined(separator: ", ")).font(.caption).quiet().lineLimit(1)
-                    if let all = model.restored[m.id] {
-                        HStack(spacing: 4) { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green); Text(all ? "Restored" : "Partly restored").quiet() }.font(.caption)
-                    } else if m.alarming, !m.agents.isEmpty { Text(m.agents.joined(separator: ", ") + " running").font(.caption).quiet().lineLimit(2) }
-                }.padding(.vertical, 3).help(m.summary + (m.agents.isEmpty ? "" : "\n\(m.agents.joined(separator: ", ")) running at the time. macOS does not reveal which app made a change."))
-            }.listStyle(.sidebar)
-                // A new moment is added above what is on screen, so bring it into view.
-                .onChange(of: model.selected) { now in if now.count == 1, let id = now.first { DispatchQueue.main.async { scroll.scrollTo(id) } } } }
-        }
     }
 
     @ViewBuilder var detail: some View {
@@ -478,9 +481,10 @@ struct AlarmView: View {
     }
 }
 
-@MainActor private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, NSMenuItemValidation {
+@MainActor private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, NSMenuItemValidation, NSToolbarDelegate {
     let model: Model
     var window: NSWindow!, panel: NSPanel?, panelMoment: Checkpoint?, status: NSStatusItem!
+    private var changes: AnyCancellable?, bar: NSToolbar?
     init(_ store: Store) { model = Model(store) }
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -490,10 +494,13 @@ struct AlarmView: View {
         status.button?.image = NSImage(systemSymbolName: "arrow.uturn.backward.circle", accessibilityDescription: "Agent Undo")
         status.menu = NSMenu(); status.menu!.delegate = self
 
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 580), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 580), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "Agent Undo"; window.isReleasedWhenClosed = false; window.delegate = self
-        window.contentView = NSHostingView(rootView: MainView(model: model))
-        window.center()
+        window.contentMinSize = NSSize(width: 820, height: 500); window.toolbarStyle = .unified
+        NSWindow.allowsAutomaticWindowTabbing = false
+        refresh(); window.center()
+        // The model announces a change just before it happens, so look at it a moment later.
+        changes = model.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in self?.refresh() }
         model.alarm = { [weak self] in self?.alarm($0) }
         model.watch()
         // Opened at login: stay out of the way.
@@ -502,6 +509,72 @@ struct AlarmView: View {
         rehearse()
         #endif
     }
+
+    // MARK: The window. AppKit builds the sidebar and toolbar, so that they look and behave as in every other app of that macOS.
+    private static let status = NSToolbarItem.Identifier("status"), pauseItem = NSToolbarItem.Identifier("pause"), foldersItem = NSToolbarItem.Identifier("folders")
+
+    private func host(_ view: some View) -> NSViewController {
+        let c = NSHostingController(rootView: view); c.sizingOptions = []
+        if #available(macOS 14, *) { c.sceneBridgingOptions = [] }  // title and toolbar are not SwiftUI's
+        return c
+    }
+
+    /// Shows the welcome page or the history, and keeps the title and the toolbar up to date.
+    private func refresh() {
+        let empty = model.config.folders.isEmpty
+        if window.contentViewController == nil || empty != (bar == nil) {
+            let size = window.contentLayoutRect.isEmpty ? NSSize(width: 900, height: 580) : window.frame.size
+            if empty { bar = nil; window.contentViewController = host(WelcomeView(model: model)) } else {
+                let split = NSSplitViewController()
+                let side = NSSplitViewItem(sidebarWithViewController: host(TimelineView(model: model))), main = NSSplitViewItem(viewController: host(DetailView(model: model)))
+                (side.minimumThickness, side.maximumThickness, main.minimumThickness) = (240, 420, 500)
+                split.addSplitViewItem(side); split.addSplitViewItem(main)
+                split.splitView.autosaveName = "history"
+                window.contentViewController = split
+                bar = NSToolbar(identifier: "main"); bar!.delegate = self; bar!.displayMode = .iconOnly
+            }
+            window.toolbar = bar
+            window.setFrame(NSRect(origin: window.frame.origin, size: size), display: true)
+        }
+        guard !empty else { window.title = "Agent Undo"; window.subtitle = ""; return }
+        let title = (model.config.paused ? "Paused: " : "Protecting ") + model.folders.map(lastName).joined(separator: ", ")
+        let subtitle = "\(model.files.formatted()) files · history uses about \(ByteCountFormatter.string(fromByteCount: model.size, countStyle: .file))"
+        if window.title != title { window.title = title }
+        if window.subtitle != subtitle { window.subtitle = subtitle }
+        for i in bar?.items ?? [] {
+            if i.itemIdentifier == Self.status { showStatus(i) }
+            if i.itemIdentifier == Self.pauseItem { showPause(i) }
+        }
+    }
+    private func showStatus(_ i: NSToolbarItem) {
+        let stopped = !model.on || model.problem != nil
+        let words = stopped ? "Not protecting" : model.gaps ?? "Everything is protected"
+        guard let view = i.view as? NSImageView else { return }
+        view.image = NSImage(systemSymbolName: stopped ? "shield.slash" : model.gaps == nil ? "checkmark.shield.fill" : "exclamationmark.shield.fill", accessibilityDescription: words)
+        view.contentTintColor = stopped || model.gaps != nil ? .systemOrange : .systemGreen
+        i.toolTip = words + ". Up to a week of history is kept; the oldest goes first when the disk runs low."
+    }
+    private func showPause(_ i: NSToolbarItem) {
+        let title = model.config.paused ? "Resume" : "Pause"
+        guard i.label != title else { return }
+        (i.label, i.toolTip) = (title, model.config.paused ? "Record changes again" : "Stop recording changes for a while")
+        i.image = NSImage(systemSymbolName: model.config.paused ? "play.fill" : "pause.fill", accessibilityDescription: title)
+    }
+    func toolbarDefaultItemIdentifiers(_ t: NSToolbar) -> [NSToolbarItem.Identifier] { [.toggleSidebar, .sidebarTrackingSeparator, Self.status, .flexibleSpace, Self.pauseItem, Self.foldersItem] }
+    func toolbarAllowedItemIdentifiers(_ t: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(t) }
+    func toolbar(_ t: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar: Bool) -> NSToolbarItem? {
+        let i = NSToolbarItem(itemIdentifier: id)
+        switch id {
+        case Self.status:
+            let view = NSImageView(); view.symbolConfiguration = .init(pointSize: 17, weight: .medium)
+            i.view = view; i.label = "Status"; i.isNavigational = true; i.isBordered = false; showStatus(i)
+        case Self.pauseItem: i.isBordered = true; i.target = self; i.action = #selector(pause); showPause(i)
+        case Self.foldersItem: i.isBordered = true; i.target = self; i.action = #selector(changeFolders); i.title = "Folders…"; i.label = "Folders"; i.toolTip = "Choose which folders are protected"
+        default: return nil
+        }
+        return i
+    }
+
     func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool { open(); return true }
     func applicationDidBecomeActive(_ n: Notification) { if window?.isVisible == true { model.load() } }
 
@@ -525,6 +598,7 @@ struct AlarmView: View {
             item("Quit Agent Undo", #selector(NSApplication.terminate(_:)), "q")])
         _ = menu("File", [item("Restore All", #selector(restore), mine: true), .separator(), item("Close Window", #selector(NSWindow.performClose(_:)), "w")])
         _ = menu("Edit", [item("Undo Restore", #selector(undoRestore), "z", mine: true)])
+        _ = menu("View", [item("Show Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control])])
         NSApp.windowsMenu = menu("Window", [item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), item("Zoom", #selector(NSWindow.performZoom(_:))), .separator(), item("Show Agent Undo", #selector(open), "0", mine: true)])
         NSApp.mainMenu = bar
     }
@@ -598,6 +672,13 @@ struct AlarmView: View {
     /// AGENT_UNDO_REHEARSE="protect:DIR run:SCRIPT alarm:a.png panelundo shot:b.png undo quit": uses the app's own buttons and draws it to files.
     func rehearse() {
         guard let script = ProcessInfo.processInfo.environment["AGENT_UNDO_REHEARSE"] else { return }
+        /// Asks the window server, which also draws the toolbar and materials. An app may do that for its own windows without permission.
+        func photo(_ w: NSWindow?, _ file: String) {
+            typealias Take = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+            guard let w, let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"),
+                  let image = unsafeBitCast(f, to: Take.self)(.null, 1 << 3, UInt32(w.windowNumber), 1 << 0 | 1 << 4)?.takeRetainedValue() else { print("no photo for \(file)"); return }
+            try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: file))
+        }
         func draw(_ w: NSWindow?, _ file: String) {
             guard let view = w?.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { print("nothing to draw for \(file)"); return }
             // The window's own background is not part of its content, so paint it first.
@@ -624,7 +705,8 @@ struct AlarmView: View {
                 case "folders": model.showFolders = arg != "off"; try? await Task.sleep(for: .seconds(0.6))
                 case "add": model.add([arg])
                 case "remove": model.remove(arg)
-                case "sheet": draw(window.attachedSheet, arg)
+                case "sheet": photo(window.attachedSheet, arg)
+                case "pause": pause()
                 case "status": while model.changing { try? await Task.sleep(for: .seconds(0.05)) }; print(model.config.folders.map(lastName), model.error ?? "ok")
                 case "size": let p = arg.split(separator: "x").compactMap { Double($0) }; window.setContentSize(NSSize(width: p[0], height: p[1]))
                 case "return": if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36) { _ = window.performKeyEquivalent(with: e); window.sendEvent(e) }
@@ -638,7 +720,9 @@ struct AlarmView: View {
                     print("old \(arg):", model.previews.count, model.preview.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "none", model.error ?? "", "panel:", NSApp.windows.contains { $0.className.contains("QLPreview") && $0.isVisible })
                     model.preview = nil
                 case "pick": model.selected = Set(model.moments.prefix(Int(arg)!).map(\.id))
-                case "shot": draw(window, arg)
+                case "shot": photo(window, arg)
+                case "sidebar": NSApp.sendAction(#selector(NSSplitViewController.toggleSidebar(_:)), to: window.contentViewController, from: nil)
+                case "front": open()
                 default: print("unknown step \(step)")
                 }
             }
