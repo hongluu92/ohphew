@@ -1,8 +1,5 @@
-node_modules/
+.build/
 dist/
-build/
-target/
+__pycache__/
 .DS_Store
 .env*
-.build/
-__pycache__/

@@ -1,10 +1,10 @@
 #!/bin/sh
 # A safe demo: made-up files in a temp folder, its own storage, nothing of yours is touched.
-# ./demo.sh          make the folder, build the app, let it watch that folder
-# ./demo.sh wipe     play a careless agent: delete most of it, damage and rename the rest
-# ./demo.sh clean    remove the demo
+# scripts/demo.sh          make the folder, build the app, let it watch that folder
+# scripts/demo.sh wipe     play a careless agent: delete most of it, damage and rename the rest
+# scripts/demo.sh clean    remove the demo
 set -e
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 D=/private/tmp/agent-undo-demo; F="$D/Family Files"; export AGENT_UNDO_HOME="$D/storage"
 # The app closes its storage while it is not using it, so open the demo's own before deleting it.
 remove() { chmod u+rwx "$D"/storage/*.noindex 2>/dev/null || true; rm -rf "$D"; }
@@ -20,8 +20,8 @@ clean) pkill -f "Agent Undo.app/Contents/MacOS/agent-undo ui" || true; remove;;
   echo "Dear all, thank you for coming tonight. I have known these two for ten years..." > "Wedding speech.txt"
   cp "Wedding speech.txt" "Wedding speech copy.txt"; cp "Wedding speech.txt" "Old backup/Wedding speech (1).txt"; cp "Hoá đơn 2025/Tháng 1.txt" "Old backup/"; echo "tmp" > "Old backup/untitled.tmp"
   cd - > /dev/null; [ "$1" = files ] && exit
-  ./make-app.sh; AGENT_UNDO_QUIET=3 "dist/Agent Undo.app/Contents/MacOS/agent-undo" watch "$F" > "$D/setup.log" & P=$!
+  scripts/make-app.sh; AGENT_UNDO_QUIET=3 "dist/Agent Undo.app/Contents/MacOS/agent-undo" watch "$F" > "$D/setup.log" & P=$!
   until grep -q Protected "$D/setup.log" 2>/dev/null; do sleep 0.2; done; kill $P
   AGENT_UNDO_QUIET=3 "dist/Agent Undo.app/Contents/MacOS/agent-undo" ui > /dev/null 2>&1 &
-  echo "Ready. Now run: ./demo.sh wipe";;
+  echo "Ready. Now run: scripts/demo.sh wipe";;
 esac

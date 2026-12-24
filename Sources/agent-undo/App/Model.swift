@@ -1,0 +1,226 @@
+// What the window shows, and the actions behind its buttons. File work runs off the main thread.
+import AppKit
+import ServiceManagement
+import SwiftUI
+
+@MainActor final class Model: ObservableObject {
+    struct Line: Identifiable { let id: Int, change: Change, state: Review.State }
+    /// Many similar changes in one place (60 photos renamed) are shown as one line that opens up.
+    struct Group: Identifiable { let id: String, lines: [Line] }
+    var groups: [Group] {
+        var at: [String: Int] = [:], out: [Group] = []
+        for l in lines {
+            let c = l.change, key = c.isFolder ? "\(l.id)" : "\(c.kind.rawValue)\0\(parent(c.path))\0\(c.from.map(parent) ?? "")"
+            if let i = at[key] { out[i] = Group(id: key, lines: out[i].lines + [l]) } else { at[key] = out.count; out.append(Group(id: key, lines: [l])) }
+        }
+        return out.flatMap { g in g.lines.count > 5 ? [g] : g.lines.map { Group(id: "\($0.id)", lines: [$0]) } }
+    }
+    let store: Store, watcher: Watcher
+    @Published var config = History.Config()
+    @Published var moments: [Checkpoint] = []
+    @Published var restored: [String: Bool] = [:]   // moments already restored: true when completely
+    @Published var selected = Set<String>() { didSet { if selected != oldValue && !settling { (lines, chosen, report) = ([], [], nil); load() } } }
+    @Published var info: Session.Info?
+    @Published var lines: [Line] = []
+    @Published var chosen = Set<Int>()
+    @Published var busy: String?
+    @Published var error: String?
+    @Published var problem: String?       // the background watch cannot do its job
+    @Published var report: Report?
+    @Published var canUndoRestore = false
+    @Published var files = 0
+    @Published var preview: URL? {        // old versions shown in Quick Look; the copies go when it closes
+        didSet { if preview == nil, oldValue != nil { previews = []; try? destroyStored(store.root + "/preview.noindex") } }
+    }
+    @Published var previews: [URL] = []
+    var alarm: (Checkpoint) -> Void = { _ in }
+    @Published var newest: Checkpoint?    // the last copy, with what could not be stored in it
+    @Published var size: Int64 = 0
+    @Published var showFolders = false
+    @Published var changing = false       // the choice of folders is being saved
+    @Published var startsAtLogin = true   // stays true where it cannot be changed (not started as an app)
+    private var next: (() -> Void)?
+    private var settling = false          // the selection is being set together with its lines
+    private var newestMoment: String? { (moments.first { !$0.byUndo } ?? moments.first)?.id }  // an undo is a moment too, but nobody wants to be taken to it
+
+    init(_ store: Store) {
+        (self.store, watcher) = (store, Watcher(store))
+        watcher.report = { made, problem in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.problem = problem
+                guard let made else { return }
+                self.alarm(made)
+                self.load(follow: true)
+            }
+        }
+    }
+    var pending: [Line] { lines.filter { $0.state != .restored } }
+    /// False once a restore has left only files that changed later: those need the "replace" button instead.
+    var canRestore: Bool { !pending.isEmpty && (busy ?? "").isEmpty && !(report?.newer.isEmpty == false && pending.allSatisfy { $0.state == .newer }) }
+    /// The time of a moment, with seconds when another one happened in the same minute.
+    func time(_ m: Checkpoint, day: Bool = true) -> String {
+        let minute = { (d: Date) in Int(d.timeIntervalSince1970 / 60) }
+        let shared = moments.contains { $0.id != m.id && minute($0.time) == minute(m.time) }
+        return m.time.formatted(date: !day || Calendar.current.isDateInToday(m.time) ? .omitted : .abbreviated, time: shared ? .standard : .shortened)
+    }
+    /// The moments by day, newest first.
+    var days: [(day: Date, moments: [Checkpoint])] {
+        var out: [(day: Date, moments: [Checkpoint])] = []
+        for m in moments {
+            let day = Calendar.current.startOfDay(for: m.time)
+            if out.last?.day == day { out[out.count - 1].moments.append(m) } else { out.append((day, [m])) }
+        }
+        return out
+    }
+    func name(ofDay d: Date) -> String {
+        Calendar.current.isDateInToday(d) ? "Today" : Calendar.current.isDateInYesterday(d) ? "Yesterday" : d.formatted(.dateTime.weekday(.wide).day().month())
+    }
+    var on: Bool { !config.folders.isEmpty && !config.paused }
+
+    func watch() {
+        do {
+            let history = try History(store)
+            if history.config.folders.isEmpty { try store.locked { try history.recoverConfig() } }
+            config = history.config; if !config.folders.isEmpty { try watcher.start() }
+        } catch { self.problem = "\(error)" }
+        load(follow: true)
+    }
+
+    private struct Loaded: @unchecked Sendable { var moments: [Checkpoint] = [], restored: [String: Bool] = [:], files = 0, last: Checkpoint?, size: Int64 = 0, info: Session.Info?, lines: [Line] = [], canUndo = false, report: Report?, selected = Set<String>() }
+
+    /// Runs file work off the main thread, then reloads. `follow`: jump to the newest moment if the newest was selected before.
+    private func perform(_ label: String?, follow: Bool = false, _ work: @escaping @Sendable (History) throws -> Report?) {
+        guard busy == nil else { next = { self.perform(label, follow: follow, work) }; return }
+        if label != nil { error = nil }
+        busy = label ?? ""
+        let store = store, wanted = selected, jump = follow && (selected.isEmpty || selected == Set([newestMoment].compactMap { $0 }))
+        Task {
+            let result: Result<Loaded, Error> = await Task.detached {
+                Result {
+                    let history = try History(store)
+                    return try store.locked {
+                        var out = Loaded()
+                        out.report = try work(history)
+                        if let r = try history.recover() { out.report = r }
+                        (out.moments, out.restored) = (history.moments(), history.restored())
+                        (out.last, out.size) = (history.checkpoints().last, history.size())
+                        out.files = out.last?.files ?? 0
+                        let newest = out.moments.first { !$0.byUndo } ?? out.moments.first
+                        out.selected = jump ? Set([newest?.id].compactMap { $0 }) : wanted.intersection(out.moments.map(\.id))
+                        let picked = out.moments.filter { out.selected.contains($0.id) }
+                        if let last = picked.first, let first = picked.last {
+                            let s = try history.session(first.id, last.id), review = try Review(s)
+                            out.lines = review.rows.enumerated().map { Line(id: $0, change: $1, state: review.state($1)) }
+                            out.info = s.info
+                        }
+                        out.canUndo = history.canUndoRestore
+                        return out
+                    }
+                }
+            }.value
+            busy = nil
+            switch result {
+            case .failure(let e): if label != nil { error = "\(e)" }
+            case .success(let l):
+                if selected == wanted {
+                    let words = { (all: [Line]) in all.map { $0.change.words([]) } }
+                    if l.selected != selected { settling = true; selected = l.selected; settling = false; (chosen, report) = ([], nil) }
+                    if words(l.lines) != words(lines) { chosen = [] }
+                    (info, lines) = (l.info, l.lines)
+                }
+                (newest, size) = (l.last, l.size); refreshLogin()
+                (moments, restored, files, canUndoRestore) = (l.moments, l.restored, l.files, l.canUndo)
+                if let r = l.report { report = r } else if label != nil { report = nil }
+            }
+            if let go = next { next = nil; go() }
+        }
+    }
+    func load(follow: Bool = false) { perform(nil, follow: follow) { _ in nil } }
+
+    /// Protects exactly these folders. What changed until now is recorded first, so that it can still be restored.
+    func protect(_ paths: [String]) {
+        guard !changing else { return }
+        (changing, error) = (true, nil)
+        let store = store
+        Task {
+            let result: Result<Void, Error> = await Task.detached {
+                Result {
+                    let folders = try store.validated(paths), history = try History(store)
+                    guard folders != history.config.folders else { return }
+                    try store.locked(patience: 120) {  // a copy of a large folder may be under way
+                        _ = try? history.record()
+                        var c = history.config; c.folders = folders; try history.set(c)
+                    }
+                }
+            }.value
+            changing = false
+            switch result {
+            case .failure(let e): error = "\(e)"
+            case .success: problem = nil; watch()
+            }
+        }
+    }
+    func add(_ paths: [String]) { if !paths.isEmpty { protect(config.folders + paths) } }
+    func remove(_ path: String) { protect(config.folders.filter { $0 != path }) }
+    var folders: [String] { config.folders.sorted { lastName($0).localizedStandardCompare(lastName($1)) == .orderedAscending } }
+    /// Everyday folders that are not protected yet.
+    var suggestions: [String] {
+        ["Desktop", "Documents", "Downloads", "Pictures"].map { NSHomeDirectory() + "/" + $0 }.filter { p in lookup(p) != nil && !config.folders.contains { isInside(p, $0) } }
+    }
+    func chooseFolders() {
+        let panel = NSOpenPanel()
+        (panel.canChooseDirectories, panel.canChooseFiles, panel.allowsMultipleSelection) = (true, false, true)
+        panel.prompt = "Protect"; panel.message = "Choose a folder to protect. Folders that are already protected stay protected."
+        panel.directoryURL = URL(fileURLWithPath: NSHomeDirectory())
+        if panel.runModal() == .OK { add(panel.urls.map(\.path)) }
+    }
+    static let isApp = Bundle.main.bundlePath.hasSuffix(".app") && ProcessInfo.processInfo.environment["AGENT_UNDO_REHEARSE"] == nil  // a rehearsal must not touch the login items
+    func refreshLogin() { startsAtLogin = !Self.isApp || SMAppService.mainApp.status == .enabled }
+    func setLogin(_ on: Bool) {
+        guard Self.isApp else { return }
+        do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
+        catch { self.error = "Could not change the login setting: \(error.localizedDescription)" }
+        refreshLogin()
+    }
+    /// What the green shield would otherwise hide.
+    var gaps: String? {
+        guard let n = newest else { return nil }
+        let parts = [n.skipped.isEmpty ? nil : "\(n.skipped.count) could not be read", n.cloudOnly == 0 ? nil : "\(n.cloudOnly) only in iCloud"].compactMap { $0 }
+        return parts.isEmpty ? nil : "Not protected: " + parts.joined(separator: ", ")
+    }
+    func protectUsual() { add(["Desktop", "Documents"].map { NSHomeDirectory() + "/" + $0 }) }
+    func togglePause() {
+        do {
+            let history = try History(store)
+            var c = history.config; c.paused.toggle(); try history.set(c)
+            watch()
+        } catch { self.error = "\(error)" }
+    }
+    func restore(replaceNewer: Bool = false) {
+        guard let info else { return }
+        let picked = replaceNewer ? report?.newer : chosen.isEmpty ? nil : lines.filter { chosen.contains($0.id) }.map(\.change.path)
+        perform("Putting things back…") { history in try Session(store: history.store, info: info).restore(picked, replaceNewer: replaceNewer) }
+    }
+    /// Shows how a file, or everything in a folder, looked before.
+    func showOld(_ c: Change) {
+        guard let info else { return }
+        let store = store
+        Task {
+            let result: Result<[URL], Error> = await Task.detached {
+                Result {
+                    try store.locked {
+                        let folder = store.root + "/preview.noindex"
+                        try destroyStored(folder)
+                        return try Session(store: store, info: info).oldVersion(of: c, into: folder).map { URL(fileURLWithPath: $0) }
+                    }
+                }
+            }.value
+            switch result {
+            case .failure(let e): error = "\(e)"
+            case .success(let l): (previews, preview) = (l, l.first)
+            }
+        }
+    }
+    func undoRestore() { perform("Undoing Restore…") { try $0.undoRestore() } }
+}

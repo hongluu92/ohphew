@@ -1,4 +1,4 @@
-# Agent Undo (working name)
+# Agent Undo
 
 **An undo button for when an AI agent changes files on your Mac.**
 
@@ -8,14 +8,14 @@ An agent wipes a folder. You click once. Everything is back.
 ![The window shows what changed](docs/2-what-changed.png)
 ![One click later everything is back](docs/3-everything-is-back.png)
 
-Status: prototype. Do not rely on it as your only copy of anything.
+**Status:** early version, used and tested on macOS 26. It is not a backup: do not rely on it as your only copy of anything.
 
 ## Try it safely
 
 ```sh
-./demo.sh          # made-up files in a temp folder, protected, window opens (first build takes about half a minute)
-./demo.sh wipe     # play a careless agent
-./demo.sh clean    # remove the demo
+scripts/demo.sh          # made-up files in a temp folder, protected, window opens (first build takes about half a minute)
+scripts/demo.sh wipe     # play a careless agent
+scripts/demo.sh clean    # remove the demo
 ```
 
 Needs macOS 13 or later and Apple's command line tools (`xcode-select --install`).
@@ -23,7 +23,7 @@ Needs macOS 13 or later and Apple's command line tools (`xcode-select --install`
 ## Use it
 
 ```sh
-./make-app.sh      # builds "dist/Agent Undo.app": open it and choose folders
+scripts/make-app.sh      # builds "dist/Agent Undo.app": open it and choose folders
 ```
 
 The app keeps watch from the menu bar. It remembers a week of changes, warns when many files are deleted or overwritten at once, shows the old version of a file, and restores one moment without touching later work.
@@ -66,6 +66,17 @@ No admin password, no account, no network access, no dependencies. Copies live i
 ## Tests
 
 `tests/run.sh` drives the real command line on temp folders and compares SHA-256 hashes, permissions, tags, access lists and dates: deletes, overwrites, moves, symlinks, Unicode names, locked files, edits during a restore, a full disk (on its own 100 MB disk image), being killed at every step, and random agents. Measurements are in [bench/results](bench/results/measurements.md).
+
+## Source code
+
+| Folder | What is in it |
+|---|---|
+| `Sources/agent-undo/Core` | Copies, history, comparing, restoring and watching. No interface. |
+| `Sources/agent-undo/App` | The menu bar app |
+| `Sources/agent-undo/CLI` | The command line, and the start of the program |
+| `Resources` | Icon and `Info.plist` |
+| `scripts` | Build the app, draw the icon, run the demo |
+| `tests`, `bench` | Tests and measurements |
 
 ## License
 

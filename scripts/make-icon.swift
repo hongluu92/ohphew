@@ -1,4 +1,4 @@
-// Draws AppIcon.icns: swift make-icon.swift. The arrow is drawn by hand because Apple does not allow its symbols in app icons.
+// Draws Resources/AppIcon.icns. Run from the top folder: swift scripts/make-icon.swift. The arrow is drawn by hand because Apple does not allow its symbols in app icons.
 import AppKit
 import SwiftUI
 
@@ -42,6 +42,6 @@ for s in [16, 32, 128, 256, 512] {
     try icon(s).write(to: URL(fileURLWithPath: "\(set)/icon_\(s)x\(s).png"))
     try icon(s * 2).write(to: URL(fileURLWithPath: "\(set)/icon_\(s)x\(s)@2x.png"))
 }
-let p = try Process.run(URL(fileURLWithPath: "/usr/bin/iconutil"), arguments: ["-c", "icns", set, "-o", "AppIcon.icns"]); p.waitUntilExit()
+let p = try Process.run(URL(fileURLWithPath: "/usr/bin/iconutil"), arguments: ["-c", "icns", set, "-o", "Resources/AppIcon.icns"]); p.waitUntilExit()
 try FileManager.default.removeItem(atPath: set)
 exit(p.terminationStatus)

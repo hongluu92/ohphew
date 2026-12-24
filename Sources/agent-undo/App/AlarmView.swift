@@ -1,0 +1,34 @@
+import SwiftUI
+
+/// "132 files were just deleted" (or overwritten) in the corner of the screen. A plain panel, so it needs no notification permission.
+struct AlarmView: View {
+    let moment: Checkpoint, undo: () -> Void, show: () -> Void, close: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: moment.manyDeleted ? "trash.circle.fill" : "pencil.circle.fill").font(.system(size: 34)).foregroundStyle(.red)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(moment.manyDeleted ? "\(moment.lost ?? moment.deleted) files were just deleted" : "\(moment.rewritten ?? moment.edited ?? 0) files were just overwritten").font(.headline)
+                    Text(moment.names.joined(separator: ", ")).font(.callout).quiet().lineLimit(1)
+                }
+            }
+            Text("Restore reverses everything that changed \(moment.span), including your own edits: \(moment.summary). Later work is kept.").font(.callout).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("It Was Me", action: close); Spacer()
+                Button("Show", action: show)
+                // Drawn by hand: a system button would be grey because this panel never takes the keyboard.
+                Button(action: undo) { Label("Restore", systemImage: "arrow.uturn.backward").fontWeight(.semibold).foregroundStyle(.white).padding(.horizontal, 12).padding(.vertical, 5).background(Color.accentColor, in: Capsule()) }.buttonStyle(.plain)
+            }
+        }.padding(16).frame(width: 360).ignoresSafeArea()
+    }
+}
+
+extension Checkpoint {
+    /// "from 14:02 to 14:05"; with seconds when that is the same minute.
+    var span: String {
+        let start = since ?? time, day = Calendar.current.isDate(start, inSameDayAs: time)
+        let show = { (d: Date, s: Date.FormatStyle.TimeStyle) in d.formatted(date: day ? .omitted : .abbreviated, time: s) }
+        let short = (show(start, .shortened), show(time, .shortened))
+        return short.0 == short.1 ? "from \(show(start, .standard)) to \(show(time, .standard))" : "from \(short.0) to \(short.1)"
+    }
+}
