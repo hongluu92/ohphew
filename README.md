@@ -1,83 +1,100 @@
-# OhPhew
+<p align="center"><img src="docs/icon.png" width="128" alt=""></p>
 
-**An undo button for when an AI agent changes files on your Mac.**
+<h1 align="center">OhPhew</h1>
 
-An agent wipes a folder. You click once. Everything is back.
+<p align="center"><b>The undo button for when AI agents wipe your Mac's folders.</b><br>
+Free, open source, and everything stays on your Mac.</p>
 
-![An alert says that 132 files were just deleted](docs/1-alert.png)
-![The window shows what changed](docs/2-what-changed.png)
-![One click later everything is back](docs/3-everything-is-back.png)
+![An agent deletes 132 files. OhPhew warns, one click, and everything is back.](docs/demo.gif)
 
-**Status:** early version, used and tested on macOS 26. It is not a backup: do not rely on it as your only copy of anything.
+You let an agent work on real files. One day it "tidies up" the wrong folder, and `rm` does not use the Trash.
 
-## Try it safely
+OhPhew sits in the menu bar and remembers how your folders looked. When many files vanish at once it warns you within seconds, and one click puts them back.
 
-```sh
-scripts/demo.sh          # made-up files in a temp folder, protected, window opens (first build takes about half a minute)
-scripts/demo.sh wipe     # play a careless agent
-scripts/demo.sh clean    # remove the demo
-```
-
-Needs macOS 13 or later and Apple's command line tools (`xcode-select --install`).
-
-## Use it
+## Install
 
 ```sh
-scripts/make-app.sh      # builds "dist/OhPhew.app": open it and choose folders
+brew install hongluu92/tap/ohphew && ohphew ui
 ```
 
-The app keeps watch from the menu bar. It remembers a week of changes, warns when many files are deleted or overwritten at once, shows the old version of a file, and restores one moment without touching later work.
+Homebrew builds it on your Mac, which takes about a minute. Then choose the folders to protect. Needs macOS 13 or later; so far it has been used and tested on macOS 26.
 
-The same from the command line:
+<details><summary>Without Homebrew</summary>
+
+Needs Apple's command line tools (`xcode-select --install`).
 
 ```sh
-swift build -c release
-.build/release/ohphew watch ~/Projects            # keep a history; Ctrl-C stops
-.build/release/ohphew history                     # the moments when something changed
-.build/release/ohphew restore --at last --all     # or: --at ID PATH...
-.build/release/ohphew undo-restore --at last
+git clone https://github.com/hongluu92/ohphew && cd ohphew
+scripts/make-app.sh && open dist/OhPhew.app
+```
+</details>
+
+**Want to see it work first?** This uses made-up files in a temporary folder and touches nothing of yours. In the source folder:
+
+```sh
+scripts/demo.sh         # makes the files and opens the app
+scripts/demo.sh wipe    # plays a careless agent
+scripts/demo.sh clean   # removes the demo
 ```
 
-It looks at the files, not at the agent, so it should work with any of them, including desktop agents that click around. So far it has been tried with Claude Code.
+## What it does
+
+- **Warns about mass deletion and overwriting**, about two seconds after the last file, even while other files keep changing. Switching git branches and cleaning build output raise no alarm.
+- **Puts things back exactly**: contents, dates, permissions, Finder tags and access lists.
+- **Leaves your newer work alone.** A file that you edited after the accident is not overwritten, unless you ask for it.
+- **Can undo the undo.** A restore deletes nothing, so it can be reversed too.
+- **Remembers up to a week** of changes, by day. Look at an old version first, restore one file, or everything.
+- **Survives `rm -rf ~`.** Its copies are locked away while it is not using them.
+- **Works with any agent**, or a script, or you at 2 a.m.: it watches the files, not the program.
+
+No account, no admin password, no network access, no dependencies.
+
+![The window lists what changed in one moment](docs/window.png)
+
+## Please read this before you trust it
+
+**It is an early version, and it is not a backup.** Keep Time Machine or another backup as well.
+
+- The copies are on the same disk. A broken disk takes them along, and a program running as you could delete them on purpose.
+- It cannot tell who made a change. Your own edits from the same moment are listed too, and *Restore All* reverses them.
+- It protects only the folders you choose, on the same disk as its storage, and not your whole home folder. Sent mail, databases and online services are out of reach.
+- A file that is made and deleted again within seconds may be missed. Files that exist only in iCloud may not be protected.
+- `node_modules` and Python's `.venv` are left out: install them again.
+- The space of deleted files is freed only when their moment leaves the history. Hard links come back as separate files.
 
 ## How it works
 
-- **When files change** and things calm down, the app makes a copy-on-write clone of the chosen folders. File data is shared with the originals, so 100,000 files take about 3 seconds and 33 MB.
-- **When many files go at once** it does not wait: about two seconds after the last one it makes the clone and warns, even if other files keep changing. Git's own files, build output and switched branches raise no alarm.
-- **Two clones in a row** are one moment. Restoring it keeps everything that was edited after it.
-- **History** keeps everything from the last hour, a clone every 15 minutes for a day (and all around an alarm), then one an hour for a week, and less if the disk runs low. The window shows about how much space it takes.
-- **Restore** swaps items back one atomic rename at a time. Nothing is deleted: what a restore displaces is kept, so the restore can be undone too. If it is interrupted, the next command finishes it.
-- **Newer work wins.** A file that changed after the agent finished is left alone and reported, unless you ask to replace it (your version is saved first).
+When files change, OhPhew makes a copy-on-write clone of your folders. APFS shares the data with the originals, so protecting [100,000 files took about 3 seconds and 33 MB](bench/results/measurements.md) on an M4 Mac mini. Two clones in a row are one *moment* that you can undo.
 
-No admin password, no account, no network access, no dependencies. Copies live in `~/Library/Application Support/OhPhew`; `ohphew forget ID` deletes them.
+Everything from the last hour is kept, then one clone every 15 minutes for a day (and all around an alarm), then one an hour for a week. The oldest go first when the disk runs low.
 
-## What it cannot do
+A restore swaps items one atomic rename at a time and writes a journal, so if it is interrupted, it is finished later. The history is in `~/Library/Application Support/OhPhew`.
 
-- **It cannot tell who made a change.** Edits you or another app make while a session runs are listed together with the agent's. macOS reveals that only to approved security software.
-- **It cannot undo anything outside your chosen folders** or outside this Mac: sent email, payments, posts, databases, other apps' cloud data. Restoring a file in a synced folder syncs the restored version.
-- Only what existed at the last clone is protected. A file that was made and deleted again within seconds may be missed.
-- It is not a backup. The copies are on the same disk. They are closed (no permissions) whenever OhPhew is not using them, so an accidental `rm -rf` of your home folder leaves them behind, but a program running as you could still open and delete them on purpose, or hit the moment they are in use.
-- Downloaded libraries (`node_modules`, and `.venv` or `venv` made by Python) are not protected: install them again. Build folders are protected like everything else.
-- The folders must be on the same disk as the storage. Your whole home folder cannot be chosen, only folders inside it.
-- Space used by deleted files is freed only when their moment leaves the history, or when you `forget` a session you started by hand.
-- Files that exist only in iCloud may not be protected. Folders in active use (databases, photo libraries) are not copied at one single instant.
-- Hard links come back as separate files.
+## Command line
 
-## Tests
+```sh
+ohphew history                     # the moments when something changed
+ohphew restore --at last --all     # or: --at ID PATH...
+ohphew undo-restore --at last
+ohphew watch ~/Projects            # keep watch without the app; Ctrl-C stops
+```
 
-`tests/run.sh` drives the real command line on temp folders and compares SHA-256 hashes, permissions, tags, access lists and dates: deletes, overwrites, moves, symlinks, Unicode names, locked files, edits during a restore, a full disk (on its own 100 MB disk image), being killed at every step, and random agents. Measurements are in [bench/results](bench/results/measurements.md).
+Or set one restore point yourself: `ohphew start FOLDER`, `changes`, `stop`, `restore --all`. See `ohphew help`.
 
-## Source code
+## Contributing
+
+Has an agent broken something that OhPhew did not bring back? [Open an issue](https://github.com/hongluu92/ohphew/issues): that is the most useful thing you can send.
+
+`tests/run.sh` drives the real program on temporary folders and compares hashes, permissions, tags and dates. It covers full disks, being killed at every step, and random agents, and takes about a minute.
 
 | Folder | What is in it |
 |---|---|
 | `Sources/ohphew/Core` | Copies, history, comparing, restoring and watching. No interface. |
 | `Sources/ohphew/App` | The menu bar app |
 | `Sources/ohphew/CLI` | The command line, and the start of the program |
-| `Resources` | Icon and `Info.plist` |
-| `scripts` | Build the app, draw the icon, run the demo |
+| `scripts`, `packaging` | Build the app, demo, video; Homebrew formula |
 | `tests`, `bench` | Tests and measurements |
 
-## License
+## Author
 
-MIT
+Made by [hongluu92](https://github.com/hongluu92). [MIT license](LICENSE).
