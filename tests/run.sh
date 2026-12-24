@@ -1,0 +1,7 @@
+#!/bin/sh
+# Builds, then runs the independent test groups side by side. Prints a line per group; full output in $OUT.
+cd "$(dirname "$0")/.." && { swift build > /tmp/agent-undo-build.log 2>&1 || { grep error: /tmp/agent-undo-build.log; exit 1; }; } && cd tests || exit 1
+PY=${PYTHON:-python3}; OUT=${OUT:-$(mktemp -d)}; pids=""
+for c in ${*:-Changes Metadata Safety Killed Fuzz DiskFull}; do $PY -m unittest test_undo.$c > "$OUT/$c.log" 2>&1 & done; wait
+for c in ${*:-Changes Metadata Safety Killed Fuzz DiskFull}; do echo "$c: $(grep -E '^Ran ' "$OUT/$c.log") $(grep -E "^(OK|FAILED)" "$OUT/$c.log")"; done
+echo "Logs: $OUT"; ! grep -LE '^OK' "$OUT"/*.log | grep -q .

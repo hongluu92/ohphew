@@ -1,0 +1,102 @@
+import Foundation
+
+let usage = """
+Agent Undo: an undo button for when an AI agent changes your files.
+
+  agent-undo start FOLDER...     protect folders, then let the agent work
+  agent-undo changes             what changed since then (--all for the full list, --json)
+  agent-undo stop                the agent is done; later edits are yours and are kept
+  agent-undo restore --all       put everything back
+  agent-undo restore PATH...     put back only these files or folders
+      --replace-newer            also replace files that changed after the session (they are saved first)
+  agent-undo undo-restore        changed your mind: undo the last restore
+  agent-undo sessions            list past sessions
+  agent-undo forget ID           delete a session's stored copies for good
+  agent-undo ui                  open the window
+
+  --session ID                   use an older session instead of the latest
+"""
+
+func say(_ text: String) { print(text) }
+
+func describe(_ r: Report) {
+    let n = "\(r.files) file\(r.files == 1 ? "" : "s")"
+    say(r.undoing ? "Restore undone: \(n) back to how the agent left them." : "Restored \(n). Changed your mind? agent-undo undo-restore")
+    if !r.newer.isEmpty {
+        say("\(r.newer.count) left alone because they changed since. To replace them too (they are saved first), add --replace-newer:")
+        for p in r.newer.prefix(20) { say("  \(pretty(p))") }
+        if r.newer.count > 20 { say("  … and \(r.newer.count - 20) more") }
+    }
+    for f in r.failed.prefix(20) { say("Could not restore \(f)") }
+    if let why = r.stopped { say(why) }
+}
+
+func run(_ input: [String]) throws -> Int32 {
+    var args = input
+    func flag(_ name: String) -> Bool { if let i = args.firstIndex(of: name) { args.remove(at: i); return true }; return false }
+    var id: String?
+    if let i = args.firstIndex(of: "--session"), i + 1 < args.count { id = args[i + 1]; args.removeSubrange(i...i + 1) }
+    let all = flag("--all"), json = flag("--json"), force = flag("--replace-newer")
+    let command = args.isEmpty ? "help" : args.removeFirst()
+    if let bad = args.first(where: { $0.hasPrefix("--") }) { throw Failure("Unknown option \(bad)") }
+    if ["help", "-h", "--help"].contains(command) { say(usage); return 0 }
+    let store = try Store.open()
+    if command == "ui" { runWindow(store); return 0 }
+
+    func finishInterrupted(_ s: Session) throws { if let r = try s.recover() { say("Finished a restore that was interrupted."); describe(r) } }
+    return try store.locked {
+        switch command {
+        case "start":
+            let s = try Session.start(store, args)
+            say("Protected \(s.info.files) files in \(s.info.folders.map(pretty).joined(separator: ", ")). You can let the agent work now.")
+            if !s.info.skipped.isEmpty { say("Not protected, because they cannot be read: \(s.info.skipped.map(pretty).joined(separator: ", "))") }
+            if s.info.cloudOnly > 0 { say("\(s.info.cloudOnly) files exist only in iCloud and may not be protected. Download them first.") }
+        case "stop":
+            let s = try store.session(id)
+            try s.stop()
+            say("Stopped. \(try Review(s).rows.count) changes recorded. See them with: agent-undo changes")
+        case "changes":
+            let s = try store.session(id)
+            try finishInterrupted(s)
+            let r = try Review(s)
+            if json {
+                struct Line: Encodable { let kind: String, path: String, from: String?, isFolder: Bool, files: Int, detail: String?, state: String }
+                let lines = r.rows.map { Line(kind: $0.kind.rawValue, path: $0.path, from: $0.from, isFolder: $0.isFolder, files: $0.files, detail: $0.detail, state: r.state($0).rawValue) }
+                say(String(decoding: try JSONEncoder().encode(lines), as: UTF8.self))
+                break
+            }
+            if r.rows.isEmpty { say("Nothing changed."); break }
+            for row in all ? r.rows[...] : r.rows.prefix(60) {
+                let note = [.restored: "   ✓ restored", .newer: "   ! changed again since"][r.state(row)] ?? ""
+                say("  " + row.words + note)
+            }
+            if !all && r.rows.count > 60 { say("  … and \(r.rows.count - 60) more (--all shows them)") }
+            say("This lists every change in the folder during the session, including any you made yourself.")
+        case "restore":
+            guard all != !args.isEmpty else { throw Failure("Say what to restore: --all, or the paths of files or folders.") }
+            let s = try store.session(id)
+            try finishInterrupted(s)
+            let r = try s.restore(all ? nil : args, replaceNewer: force)
+            describe(r)
+            return r.failed.isEmpty && r.newer.isEmpty && r.stopped == nil ? 0 : 2
+        case "undo-restore":
+            let r = try store.session(id).undoRestore(replaceNewer: force)
+            describe(r)
+            return r.failed.isEmpty && r.newer.isEmpty && r.stopped == nil ? 0 : 2
+        case "sessions":
+            for s in store.all() { say("\(s.info.id)  \(s.info.stopped == nil ? "running" : "stopped")  \(s.info.files) files  \(s.info.folders.map(pretty).joined(separator: ", "))") }
+        case "forget":
+            guard let id = args.first else { throw Failure("Which session? See: agent-undo sessions") }
+            try store.session(id).forget()
+            say("Deleted the stored copies of session \(id). It can no longer be undone.")
+        default: throw Failure("Unknown command \(command). Try: agent-undo help")
+        }
+        return 0
+    }
+}
+
+setvbuf(stdout, nil, _IOLBF, 0)
+do { exit(try run(Array(CommandLine.arguments.dropFirst()))) } catch {
+    FileHandle.standardError.write(Data("agent-undo: \(error)\n".utf8))
+    exit(1)
+}

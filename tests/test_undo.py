@@ -1,0 +1,399 @@
+"""Black-box tests: drive the real command line on temp folders and compare every file by hash and metadata.
+Run: swift build && python3 -m unittest discover -s tests"""
+import json, os, random, shutil, signal, subprocess, tempfile, threading, time, unicodedata, unittest
+from pathlib import Path
+from tree import acls, describe, diff
+
+BIN = os.environ.get("AGENT_UNDO_BIN", str(Path(__file__).parent.parent / ".build/debug/agent-undo"))
+
+
+class Case(unittest.TestCase):
+    maxDiff = None
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="agent-undo-test-"))
+        self.addCleanup(self.clean)
+        self.home, self.w = self.tmp + "/store", self.tmp + "/work"
+        os.mkdir(self.w)
+
+    def clean(self):
+        subprocess.run(["chflags", "-R", "nouchg", self.tmp], stderr=subprocess.DEVNULL)
+        subprocess.run(["chmod", "-RN", self.tmp], stderr=subprocess.DEVNULL)
+        subprocess.run(["chmod", "-R", "u+rwX", self.tmp], stderr=subprocess.DEVNULL)
+        shutil.rmtree(self.tmp)
+
+    def cli(self, *args, code=0, **env):
+        r = subprocess.run([BIN, *args], capture_output=True, text=True, env={**os.environ, "AGENT_UNDO_HOME": self.home, **env})
+        if code is not None: self.assertEqual(r.returncode, code, f"{args}\n{r.stdout}{r.stderr}")
+        return r.stdout + r.stderr
+
+    def write(self, rel, data=b"x"):
+        p = Path(self.w, rel); p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data if isinstance(data, bytes) else data.encode())
+        os.utime(p, (1.6e9, 1.6e9 + len(rel)))
+        return str(p)
+
+    def read(self, rel): return Path(self.w, rel).read_text()
+    def changes(self): return json.loads(self.cli("changes", "--json"))
+    def lines(self): return [(c["kind"], os.path.relpath(c["path"], self.w), c["files"]) for c in self.changes()]
+
+    def same(self, want, times=True, root=None, msg=""):
+        self.assertEqual(diff(want, describe(root or self.w, times)), [], msg)
+
+    def round_trip(self, agent, stop=True):
+        """start, let `agent` loose, restore all, compare with before; undo the restore, compare with after; restore again."""
+        before = describe(self.w); self.cli("start", self.w)
+        agent(); after = describe(self.w)
+        if stop: self.cli("stop")
+        shown = self.lines()
+        self.cli("restore", "--all"); self.same(before, msg="after restore")
+        self.assertTrue(all(c["state"] == "restored" for c in self.changes()))
+        self.cli("undo-restore"); self.same(after, msg="after undoing the restore")
+        self.cli("restore", "--all"); self.same(before, msg="after restoring again")
+        return shown
+
+    def sample(self):
+        for i in range(6): self.write(f"Invoices/2025/inv{i}.txt", f"invoice {i}")
+        self.write("Invoices/summary.txt", "sum"); self.write("notes.txt", "notes"); self.write("photos/a/b/c/deep.jpg", os.urandom(9000))
+
+
+class Changes(Case):
+    def test_delete_nested_folder(self):
+        self.sample()
+        self.assertEqual(self.round_trip(lambda: shutil.rmtree(self.w + "/Invoices")), [("deleted", "Invoices", 7)])
+
+    def test_wipe_protected_folder_itself(self):
+        self.sample()
+        before = describe(self.w); self.cli("start", self.w); shutil.rmtree(self.w)
+        self.assertIn("Deleted  folder", self.cli("changes"))
+        self.cli("restore", "--all"); self.same(before)
+        self.cli("undo-restore"); self.assertFalse(os.path.exists(self.w))
+
+    def test_overwrite(self):
+        self.sample(); p = self.w + "/notes.txt"
+        self.assertEqual(self.round_trip(lambda: Path(p).write_text("agent was here")), [("edited", "notes.txt", 1)])
+
+    def test_overwrite_hidden_by_same_size_and_date(self):
+        p = self.write("a.txt", "AAAA"); st = os.stat(p)
+        def agent(): Path(p).write_text("BBBB"); os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.assertEqual(self.round_trip(agent), [("edited", "a.txt", 1)])
+
+    def test_truncate_and_empty_files(self):
+        self.write("a.txt", "AAAA"); self.write("empty", "")
+        def agent(): os.truncate(self.w + "/a.txt", 0); os.unlink(self.w + "/empty")
+        self.round_trip(agent)
+
+    def test_create(self):
+        self.sample()
+        def agent(): self.write("new/one.txt"); self.write("new/deep/two.txt"); self.write("Invoices/2025/report.md")
+        self.assertEqual(sorted(self.round_trip(agent)), [("created", "Invoices/2025/report.md", 1), ("created", "new", 2)])
+
+    def test_rename_and_move(self):
+        self.sample()
+        def agent():
+            os.rename(self.w + "/notes.txt", self.w + "/ideas.txt")
+            os.makedirs(self.w + "/Archive"); os.rename(self.w + "/Invoices/summary.txt", self.w + "/Archive/summary.txt")
+        shown = self.round_trip(agent)
+        self.assertIn(("moved", "ideas.txt", 1), shown); self.assertIn(("moved", "Archive/summary.txt", 1), shown)
+        self.assertIn("Renamed", self.cli("changes"))
+
+    def test_move_folder(self):
+        self.sample()
+        self.assertEqual(self.round_trip(lambda: os.rename(self.w + "/Invoices", self.w + "/photos/Old")), [("moved", "photos/Old", 7)])
+
+    def test_move_folder_then_change_inside(self):
+        self.sample()
+        def agent():
+            os.rename(self.w + "/Invoices", self.w + "/Bills"); os.unlink(self.w + "/Bills/summary.txt")
+            Path(self.w, "Bills/2025/inv1.txt").write_text("changed"); self.write("Bills/2025/extra.txt")
+        self.round_trip(agent)
+
+    def test_swap_two_names(self):
+        self.write("a", "1"); self.write("b", "22")
+        def agent(): os.rename(self.w + "/a", self.w + "/t"); os.rename(self.w + "/b", self.w + "/a"); os.rename(self.w + "/t", self.w + "/b")
+        self.round_trip(agent)
+
+    def test_move_between_protected_folders(self):
+        other = self.tmp + "/other"; os.mkdir(other); self.write("a.txt", "A"); Path(other, "b.txt").write_text("B")
+        x, y = describe(self.w), describe(other)
+        self.cli("start", self.w, other); os.rename(self.w + "/a.txt", other + "/a.txt")
+        self.assertEqual([c["kind"] for c in self.changes()], ["moved"])
+        self.cli("restore", "--all"); self.same(x); self.same(y, root=other)
+
+    def test_case_only_rename(self):
+        self.write("Report.txt", "r"); self.round_trip(lambda: os.rename(self.w + "/Report.txt", self.w + "/report.txt"))
+
+    def test_file_replaced_by_folder_and_back(self):
+        self.write("x", "file"); self.write("y/in/side.txt", "dir")
+        def agent(): os.unlink(self.w + "/x"); self.write("x/new.txt"); shutil.rmtree(self.w + "/y"); self.write("y", "now a file")
+        self.round_trip(agent)
+
+    def test_unicode_names(self):
+        for form in ("NFC", "NFD"):
+            self.write(unicodedata.normalize(form, f"Hoá đơn tháng Mười {form}/Ảnh cưới – Nguyễn Thị Ánh.txt"), "vi")
+        self.write("🧾 emoji/日本語 & 'quotes' \"x\"\n newline.txt", "u"); self.write(" leading space ", "s")
+        def agent():
+            for d in os.listdir(self.w): shutil.rmtree(f"{self.w}/{d}") if os.path.isdir(f"{self.w}/{d}") else os.unlink(f"{self.w}/{d}")
+        self.round_trip(agent)
+
+    def test_long_paths(self):
+        d = self.w
+        for _ in range(3): d += "/" + "n" * 200
+        os.makedirs(d); Path(d, "f" * 200).write_text("deep")
+        self.round_trip(lambda: shutil.rmtree(self.w + "/" + "n" * 200))
+
+    def test_nothing_changed(self):
+        self.sample(); self.cli("start", self.w); self.assertIn("Nothing changed", self.cli("changes"))
+
+    def test_large_file(self):
+        p = Path(self.w, "video.mov"); block = os.urandom(1 << 20)
+        with p.open("wb") as f:
+            for i in range(200): f.write(i.to_bytes(4, "big") + block)
+        def agent():
+            with p.open("r+b") as f: f.seek(150 << 20); f.write(b"damage")
+        self.round_trip(agent)
+
+
+class Metadata(Case):
+    def test_symlinks(self):
+        self.write("real/a.txt"); os.symlink("real/a.txt", self.w + "/link"); os.symlink("/nowhere/at/all", self.w + "/dangling"); os.symlink("real", self.w + "/dirlink")
+        def agent():
+            os.unlink(self.w + "/link"); os.symlink("/nowhere/else", self.w + "/link"); os.unlink(self.w + "/dangling"); os.unlink(self.w + "/dirlink")
+        self.round_trip(agent)
+
+    def test_restore_never_follows_a_link_out(self):
+        self.write("docs/a.txt", "mine"); outside = self.tmp + "/outside"; os.mkdir(outside); Path(outside, "a.txt").write_text("not yours")
+        before = describe(self.w); self.cli("start", self.w)
+        shutil.rmtree(self.w + "/docs"); os.symlink(outside, self.w + "/docs")
+        self.cli("stop"); self.cli("restore", "--all"); self.same(before)
+        self.assertEqual(os.listdir(outside), ["a.txt"]); self.assertEqual(Path(outside, "a.txt").read_text(), "not yours")
+
+    def test_permissions_tags_access_lists(self):
+        self.sample(); p, d = self.w + "/notes.txt", self.w + "/Invoices"
+        subprocess.run(["xattr", "-w", "com.apple.metadata:_kMDItemUserTags", "Red", p], check=True)
+        subprocess.run(["xattr", "-w", "user.note", "folder tag", d], check=True)
+        subprocess.run(["chmod", "+a", "everyone deny delete", d + "/summary.txt"], check=True)
+        os.chmod(p, 0o604); n = acls(self.w); self.assertEqual(n, 0)
+        def agent():
+            os.chmod(p, 0o777); subprocess.run(["xattr", "-c", p]); subprocess.run(["xattr", "-c", d]); os.chmod(d, 0o700)
+            subprocess.run(["chmod", "-N", d + "/summary.txt"]); os.chmod(self.w + "/photos/a/b/c/deep.jpg", 0o4755)
+        listing = lambda: subprocess.run(["ls", "-leR", self.w], capture_output=True, text=True).stdout
+        x = listing(); self.assertIn("deny delete", x)
+        self.round_trip(agent); self.assertEqual(x, listing())
+
+    def test_access_list_and_setuid_survive_folder_delete(self):
+        self.sample(); f = self.w + "/Invoices/summary.txt"
+        subprocess.run(["chmod", "+a", "everyone allow read", f], check=True); os.chmod(self.w + "/Invoices/2025/inv0.txt", 0o4755)
+        x = subprocess.run(["ls", "-leR", self.w], capture_output=True, text=True).stdout
+        self.round_trip(lambda: shutil.rmtree(self.w + "/Invoices"))
+        self.assertEqual(x, subprocess.run(["ls", "-leR", self.w], capture_output=True, text=True).stdout)
+
+    def test_read_only_folder_deleted(self):
+        self.sample(); d = self.w + "/Invoices"; os.chmod(d + "/2025", 0o555); os.chmod(d, 0o555)
+        def agent(): os.chmod(d, 0o755); os.chmod(d + "/2025", 0o755); shutil.rmtree(d)
+        self.round_trip(agent)
+
+    def test_file_deleted_from_read_only_folder(self):
+        self.sample(); d = self.w + "/Invoices/2025"; os.chmod(d, 0o555)
+        def agent(): os.chmod(d, 0o755); os.unlink(d + "/inv0.txt"); Path(d, "inv1.txt").write_text("z")
+        self.round_trip(agent)
+
+    def test_agent_makes_folder_read_only(self):
+        self.sample(); d = self.w + "/Invoices/2025"
+        def agent(): os.unlink(d + "/inv0.txt"); os.chmod(d, 0o555)
+        self.round_trip(agent)
+
+    def test_locked_file(self):
+        p = self.write("locked.txt", "keep"); os.chflags(p, 2)
+        def agent(): os.chflags(p, 0); Path(p).write_text("edited")
+        self.round_trip(agent)
+
+    def test_unreadable_file_is_reported_not_hidden(self):
+        self.sample(); p = self.w + "/Invoices/secret"; Path(p).write_text("s"); os.chmod(p, 0)
+        self.assertIn("Not protected", self.cli("start", self.w))
+        shutil.rmtree(self.w + "/Invoices"); out = self.cli("restore", "--all", code=2)
+        self.assertIn("no stored copy", out); self.assertEqual(self.read("Invoices/summary.txt"), "sum")
+
+    def test_hard_links_keep_content(self):
+        p = self.write("one", "same"); os.link(p, self.w + "/two"); before = describe(self.w)
+        self.cli("start", self.w); Path(p).write_text("changed"); self.cli("restore", "--all"); self.same(before)
+
+
+class Safety(Case):
+    def test_newer_work_is_left_alone(self):
+        self.sample(); self.cli("start", self.w)
+        for i in range(6): Path(self.w, f"Invoices/2025/inv{i}.txt").write_text("agent")
+        self.write("made/by-agent.txt"); os.unlink(self.w + "/notes.txt"); self.cli("stop")
+        Path(self.w, "Invoices/2025/inv3.txt").write_text("my newer work"); Path(self.w, "notes.txt").write_text("I rewrote it"); self.write("made/mine.txt", "mine")
+        mine = describe(self.w)
+        out = self.cli("restore", "--all", code=2); self.assertIn("2 left alone", out)
+        self.assertEqual(self.read("Invoices/2025/inv3.txt"), "my newer work"); self.assertEqual(self.read("notes.txt"), "I rewrote it")
+        self.assertEqual(self.read("made/mine.txt"), "mine"); self.assertEqual(self.read("Invoices/2025/inv2.txt"), "invoice 2")
+        self.assertFalse(os.path.exists(self.w + "/made/by-agent.txt"))
+        self.cli("restore", "--all", "--replace-newer", code=None); self.assertEqual(self.read("Invoices/2025/inv3.txt"), "invoice 3")
+        self.cli("undo-restore"); self.cli("undo-restore"); self.same(mine)
+
+    def test_edit_after_restore_survives_undo_of_restore(self):
+        self.sample(); self.cli("start", self.w); shutil.rmtree(self.w + "/Invoices"); Path(self.w, "notes.txt").write_text("agent")
+        self.cli("restore", "--all"); Path(self.w, "Invoices/summary.txt").write_text("edited after restore"); Path(self.w, "notes.txt").write_text("me too")
+        self.cli("undo-restore", code=2)
+        self.assertEqual(self.read("Invoices/summary.txt"), "edited after restore"); self.assertEqual(self.read("notes.txt"), "me too")
+
+    def test_choose_files(self):
+        self.sample(); self.cli("start", self.w); shutil.rmtree(self.w + "/Invoices"); Path(self.w, "notes.txt").write_text("agent"); self.write("new.txt")
+        after = describe(self.w)
+        self.cli("restore", self.w + "/Invoices/2025/inv2.txt")
+        self.assertEqual(os.listdir(self.w + "/Invoices/2025"), ["inv2.txt"]); self.assertEqual(self.read("notes.txt"), "agent"); self.assertTrue(os.path.exists(self.w + "/new.txt"))
+        self.cli("undo-restore"); self.same(after)
+        self.cli("restore", self.w + "/Invoices/2025/inv2.txt"); self.cli("restore", self.w + "/Invoices"); self.assertEqual(len(os.listdir(self.w + "/Invoices/2025")), 6)
+        self.assertEqual(self.read("notes.txt"), "agent"); self.assertIn("No recorded change", self.cli("restore", self.w + "/photos", code=1))
+
+    def test_file_changed_during_restore(self):
+        """Pause between the check and the swap, edit the file, and make sure that edit wins."""
+        self.sample(); self.cli("start", self.w); Path(self.w, "notes.txt").write_text("agent"); self.cli("stop")
+        t = threading.Thread(target=lambda: self.cli("restore", "--all", code=2, AGENT_UNDO_PAUSE="0:staged")); t.start()
+        while not os.path.exists(self.home + "/paused"): time.sleep(0.01)
+        Path(self.w, "notes.txt").write_text("typed while restoring"); t.join()
+        self.assertEqual(self.read("notes.txt"), "typed while restoring")
+
+    def test_busy_writer_never_loses_a_version(self):
+        for i in range(300): self.write(f"f{i}", "old")
+        self.cli("start", self.w)
+        for i in range(300): Path(self.w, f"f{i}").write_text("agent")
+        self.cli("stop"); wrote, go = {}, True
+        def writer():
+            n = 0
+            while go:
+                n += 1; i = random.randrange(300); fd = os.open(f"{self.w}/f{i}.tmp", os.O_CREAT | os.O_WRONLY); os.write(fd, f"user {n}".encode()); os.close(fd)
+                os.rename(f"{self.w}/f{i}.tmp", f"{self.w}/f{i}"); wrote[i] = f"user {n}"
+        t = threading.Thread(target=writer); t.start(); self.cli("restore", "--all", code=None); go = False; t.join()
+        for i, text in wrote.items(): self.assertEqual(self.read(f"f{i}"), text)
+
+    def test_two_at_once(self):
+        self.sample(); self.cli("start", self.w); Path(self.w, "notes.txt").write_text("agent")
+        t = threading.Thread(target=lambda: self.cli("restore", "--all", AGENT_UNDO_PAUSE="0:staged")); t.start()
+        while not os.path.exists(self.home + "/paused"): time.sleep(0.01)
+        self.assertIn("busy", self.cli("restore", "--all", code=1)); t.join()
+
+    def test_refusals(self):
+        self.sample(); self.cli("start", self.tmp, code=1); self.cli("start", self.w + "/notes.txt", code=1); self.cli("start", self.w + "/missing", code=1); self.cli("start", code=1)
+        self.cli("start", self.w); self.assertIn("Already protecting", self.cli("start", self.w, code=1)); self.cli("restore", code=1)
+
+    def test_forget_frees_storage(self):
+        self.sample(); os.chflags(self.w + "/notes.txt", 2); os.chmod(self.w + "/Invoices", 0o555); self.cli("start", self.w); self.cli("stop")
+        id = self.cli("sessions").split()[0]; self.cli("forget", id); self.assertEqual(os.listdir(self.home + "/sessions.noindex"), [])
+
+
+class Killed(Case):
+    def scene(self):
+        self.sample(); before = describe(self.w); self.cli("start", self.w)
+        shutil.rmtree(self.w + "/photos"); Path(self.w, "notes.txt").write_text("agent"); os.rename(self.w + "/Invoices/summary.txt", self.w + "/s.txt")
+        os.unlink(self.w + "/Invoices/2025/inv0.txt"); self.write("new/x.txt"); os.makedirs(self.w + "/Arch"); os.rename(self.w + "/Invoices/2025/inv1.txt", self.w + "/Arch/inv1.txt")
+        self.cli("stop"); return before, describe(self.w)
+
+    def test_killed_at_every_step(self):
+        self.scene(); self.cli("restore", "--all")
+        plan = json.loads(Path(next(Path(self.home).glob("sessions.noindex/*/restore-000001/plan.json"))).read_text())
+        n = len(plan["steps"]); self.assertGreaterEqual(n, 7)
+        for i in range(n):
+            for moment in ("staged", "applied"):
+                with self.subTest(step=i, moment=moment):
+                    self.clean(); os.makedirs(self.w); before, after = self.scene()
+                    self.cli("restore", "--all", code=-signal.SIGKILL, AGENT_UNDO_KILL=f"{i}:{moment}")
+                    self.assertIn("interrupted", self.cli("changes")); self.same(before)
+                    self.cli("undo-restore", code=-signal.SIGKILL, AGENT_UNDO_KILL=f"{i}:{moment}")
+                    self.cli("changes"); self.same(after)
+
+    def test_killed_at_random_times(self):
+        rnd = random.Random(7); hits = 0
+        for i in range(1500): self.write(f"d{i % 30}/f{i}", f"old {i}")
+        before = describe(self.w); self.cli("start", self.w)
+        for i in range(0, 1500, 2): Path(self.w, f"d{i % 30}/f{i}").write_text("agent")
+        self.cli("stop"); after = describe(self.w)
+        for _ in range(6):
+            p = subprocess.Popen([BIN, "restore", "--all"], env={**os.environ, "AGENT_UNDO_HOME": self.home}, stdout=subprocess.DEVNULL)
+            time.sleep(rnd.uniform(0.05, 0.5)); p.kill(); hits += p.wait() == -9
+            self.cli("restore", "--all"); self.same(before); self.cli("undo-restore")
+            if diff(after, describe(self.w)):  # the kill fell between two restores: one more undo is due
+                self.cli("undo-restore")
+            self.same(after)
+        self.assertGreater(hits, 0)
+
+
+class Fuzz(Case):
+    def test_random_agents(self):
+        """Random mixes of everything above; the seed is in the failure message."""
+        for seed in eval(os.environ.get("FUZZ", "range(40)")):
+            with self.subTest(seed=seed):
+                self.clean(); os.makedirs(self.w); r = random.Random(seed)
+                names = ["a", "b", "Ảnh", "đơn", "x y", "c.txt", "D"]
+                spot = lambda: "/".join(r.choice(names) for _ in range(r.randint(1, 4)))
+                def everything(kind=None):
+                    out = [os.path.join(d, x) for d, ds, fs in os.walk(self.w) for x in ds + fs]
+                    return [p for p in out if kind is None or kind == "f" and os.path.isfile(p)]
+                def fresh():
+                    try: self.write(spot(), r.randbytes(r.randint(0, 3000)))
+                    except OSError: pass
+                for _ in range(25): fresh()
+                def agent():
+                    for _ in range(r.randint(1, 25)):
+                        things = everything()
+                        if not things: break
+                        p, act = r.choice(things), r.randrange(7)
+                        if act == 0: shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
+                        elif act in (1, 2):
+                            q = os.path.join(self.w, spot())
+                            try: os.makedirs(os.path.dirname(q), exist_ok=True); os.rename(p, q)
+                            except OSError: pass
+                        elif act == 3 and os.path.isfile(p) and not os.path.islink(p): Path(p).write_bytes(r.randbytes(50))
+                        elif act == 4: fresh()
+                        elif act == 5 and not os.path.islink(p): os.chmod(p, r.choice([0o755, 0o700, 0o744]))
+                        elif act == 6 and os.path.isfile(p): os.unlink(p); os.symlink(r.choice(["a", "/nowhere"]), p)
+                self.round_trip(agent, stop=r.random() < 0.5)
+
+
+class DiskFull(Case):
+    """Uses a small disk image of its own, never the real disk."""
+    def setUp(self):
+        self.outer = os.path.realpath(tempfile.mkdtemp(prefix="agent-undo-disk-")); self.addCleanup(shutil.rmtree, self.outer)
+        img = self.outer + "/d.sparseimage"; self.tmp = self.outer + "/mnt"
+        subprocess.run(["hdiutil", "create", "-quiet", "-size", "400m", "-type", "SPARSE", "-fs", "APFS", "-volname", "AUFull", img], check=True)
+        subprocess.run(["hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", self.tmp, img], check=True)
+        self.addCleanup(subprocess.run, ["hdiutil", "detach", "-quiet", "-force", self.tmp])
+        self.home, self.w = self.tmp + "/store", self.tmp + "/work"; os.mkdir(self.w)
+
+    def fill(self):
+        """Fill the disk to the last byte, the way a runaway agent would."""
+        for size in (1 << 20, 4096, 1):
+            try:
+                with open(f"{self.tmp}/junk{size}", "wb", buffering=0) as f:
+                    while f.write(b"j" * size): pass
+            except OSError: pass
+
+    def test_restore_on_a_full_disk(self): self.full_disk(reserve=True)
+    def test_restore_on_a_full_disk_without_the_reserve(self): self.full_disk(reserve=False)
+
+    def full_disk(self, reserve):
+        for i in range(2000): self.write(f"d{i % 20}/f{i}", os.urandom(3000))
+        before = describe(self.w); self.cli("start", self.w)
+        for i in range(0, 2000, 2): Path(self.w, f"d{i % 20}/f{i}").write_bytes(os.urandom(3000))
+        shutil.rmtree(self.w + "/d1"); self.cli("stop"); after = describe(self.w)
+        if not reserve: os.unlink(self.home + "/reserve")
+        self.fill()
+        out = self.cli("restore", "--all", code=None)
+        now = describe(self.w)
+        for p in set(before) | set(after): self.assertIn((now.get(p) or (0,) * 6)[5], [(before.get(p) or (0,) * 6)[5], (after.get(p) or (0,) * 6)[5]])
+        print("\n  full disk, reserve:", reserve, out.strip().splitlines()[0], "| identical:", not diff(before, now))
+        if diff(before, now):
+            self.assertIn("full", out); os.unlink(f"{self.tmp}/junk{1 << 20}")
+            self.cli("restore", "--all"); self.same(before)
+
+    def test_start_and_stop_without_room(self):
+        self.sample(); before = describe(self.w); self.fill()
+        self.assertIn("Not enough free disk space", self.cli("start", self.w, code=1)); self.same(before)
+        os.unlink(f"{self.tmp}/junk{1 << 20}"); self.cli("start", self.w); Path(self.w, "notes.txt").write_text("agent"); self.fill()
+        self.cli("restore", "--all", code=None)
+        os.unlink(f"{self.tmp}/junk{1 << 20}"); self.cli("restore", "--all"); self.same(before)
+
+
+if __name__ == "__main__": unittest.main()
