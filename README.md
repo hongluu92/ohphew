@@ -63,6 +63,7 @@ Everything from the last hour is kept, then one clone every 15 minutes for a day
 - **Puts things back exactly**: contents, dates, permissions, Finder tags and access lists.
 - **Leaves your newer work alone.** A file that you edited after the accident is not overwritten, unless you ask for it.
 - **Can undo the undo.** A restore deletes nothing, so it can be reversed too.
+- **Names the command that did it**, if you use Claude Code and [connect it](#which-agent-did-it).
 - **Remembers up to a week** of changes, by day. Look at an old version first, restore one file, or everything.
 - **Survives `rm -rf ~`.** Its copies are locked away while it is not using them.
 - **Works with any agent**, or a script, or you at 2 a.m.: it watches the files, not the program.
@@ -76,11 +77,21 @@ No account, no admin password, no network access, no dependencies.
 **It is an early version, and it is not a backup.** Keep Time Machine or another backup as well.
 
 - The copies are on the same disk. A broken disk takes them along, and a program running as you could delete them on purpose.
-- It cannot tell who made a change. Your own edits from the same moment are listed too, and *Restore All* reverses them.
+- macOS does not say who made a change. With Claude Code connected, OhPhew makes a good guess; it is not proof. Your own edits from the same moment are listed too, and *Restore All* reverses them.
 - It protects only the folders you choose, on the same disk as its storage, and not your whole home folder. Sent mail, databases and online services are out of reach.
 - Work from the last moments before an accident may be missed: a copy is made about 20 seconds after changes settle, or every 5 minutes while they go on. Files that exist only in iCloud may not be protected.
 - `node_modules` and Python's `.venv` are left out: install them again.
 - The space of deleted files is freed only when their moment leaves the history. Hard links come back as separate files.
+
+## Which agent did it?
+
+```sh
+ohphew connect claude      # shows what to add to ~/.claude/settings.json
+```
+
+Claude Code then tells OhPhew which shell commands it runs, and an alarm can say **Likely Claude Code: `rm -rf Photos`**. "Likely" means that the command deletes or changes files and points at the ones that are gone. If it only ran at the same time, the alarm says "was running" instead.
+
+The commands stay on your Mac and are forgotten after an hour, except one that matches a change: it is kept with that moment. Commands can contain passwords, so look before you share a screenshot. Claude Code is the only agent so far, and files changed without a shell command are not matched.
 
 ## Command line
 

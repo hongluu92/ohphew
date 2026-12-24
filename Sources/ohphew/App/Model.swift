@@ -65,6 +65,8 @@ import SwiftUI
         let shared = moments.contains { $0.id != m.id && minute($0.time) == minute(m.time) }
         return m.time.formatted(date: !day || Calendar.current.isDateInToday(m.time) ? .omitted : .abbreviated, time: shared ? .standard : .shortened)
     }
+    /// The command behind the chosen moment. With several moments there is no single one.
+    var culprit: Culprit? { selected.count == 1 ? moments.first { selected.contains($0.id) }?.culprit : nil }
     /// The moments by day, newest first.
     var days: [(day: Date, moments: [Checkpoint])] {
         var out: [(day: Date, moments: [Checkpoint])] = []

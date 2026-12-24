@@ -11,6 +11,7 @@ Automatic: keeps a week of history, no need to start anything first
   ohphew restore --at ID --all | PATH...     undo that moment, keep later work
   ohphew restore --since ID --all | PATH...  undo that moment and everything after it
   ohphew undo-restore --at last              undo the last such restore
+  ohphew connect claude      how to let Claude Code report its commands, so that an alarm can name the one that did it
 
 By hand: one restore point
   ohphew start FOLDER...     protect folders, then let the agent work
@@ -58,7 +59,14 @@ func run(_ input: [String]) throws -> Int32 {
     let command = args.isEmpty ? (inApp ? "ui" : "help") : args.removeFirst()
     if let bad = args.first(where: { $0.hasPrefix("--") }) { throw Failure("Unknown option \(bad)") }
     if ["help", "-h", "--help"].contains(command) { say(usage); return 0 }
+    if command == "connect" {
+        guard args == ["claude"] else { throw Failure("Only Claude Code so far: ohphew connect claude") }
+        say("Add this to ~/.claude/settings.json (next to hooks you already have) and start a new session. Commands stay on this Mac for an hour; one that matches a change is kept with it.\n")
+        say(try claudeHooks(Bundle.main.executablePath ?? "ohphew"))
+        return 0
+    }
     let store = try Store.open()
+    if command == "note" { store.commands.note(claude: FileHandle.standardInput.readDataToEndOfFile()); return 0 }
     if command == "ui" { MainActor.assumeIsolated { runWindow(store) }; return 0 }
 
     if command == "watch" { try watch(store, args) }
@@ -94,6 +102,7 @@ func run(_ input: [String]) throws -> Int32 {
             }
             if r.rows.isEmpty { say("Nothing changed."); break }
             say("In \(s.info.folders.map(pretty).joined(separator: ", ")): \(headline(r.rows))")
+            if at != nil, let c = history.moments().first(where: { $0.id == (at == "last" ? history.moments().first?.id : at) })?.culprit { say(c.words) }
             for row in all ? r.rows[...] : r.rows.prefix(60) {
                 let note = [.restored: "   ✓ restored", .newer: "   ! changed again since"][r.state(row)] ?? ""
                 say("  " + row.words(s.info.folders) + note)
@@ -118,6 +127,7 @@ func run(_ input: [String]) throws -> Int32 {
             for m in moments {
                 let who = m.byUndo ? "  (you restored)" : m.agents.isEmpty ? "" : "  (\(m.agents.joined(separator: ", ")) running)"
                 say("\(m.id)  \(m.summary): \(m.names.joined(separator: ", "))\(who)\(restored[m.id].map { $0 ? "  ✓ restored" : "  ✓ partly restored" } ?? "")")
+                if let c = m.culprit { say("    \(c.words)") }
             }
         case "sessions":
             for s in store.all() { say("\(s.info.id)  \(s.info.stopped == nil ? "running" : "stopped")  \(s.info.files) files  \(s.info.folders.map(pretty).joined(separator: ", "))") }

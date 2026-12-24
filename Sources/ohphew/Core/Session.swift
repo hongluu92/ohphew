@@ -13,6 +13,7 @@ struct Store {
     var sessions: String { root + "/sessions.noindex" }
     var undos: String { root + "/undos.noindex" }              // restores made from the automatic history
     var checkpoints: String { root + "/checkpoints.noindex" }  // the automatic history itself
+    var commands: Commands { Commands(file: root + "/commands.jsonl") }  // what agents said they ran in the last hour
     private var reserve: String { root + "/reserve" }
 
     /// Only one change at a time, across the window and the command line.

@@ -12,6 +12,12 @@ struct AlarmView: View {
                     Text(moment.names.joined(separator: ", ")).font(.callout).quiet().lineLimit(1)
                 }
             }
+            if let c = moment.culprit {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(c.likely ? "Likely \(c.agent)" : "\(c.agent) was running").font(.callout.weight(.semibold))
+                    Text(c.short).font(.callout.monospaced()).lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
+                }.padding(.horizontal, 10).padding(.vertical, 7).frame(maxWidth: .infinity, alignment: .leading).background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+            }
             Text("Restore reverses everything that changed \(moment.span), including your own edits: \(moment.summary). Later work is kept.").font(.callout).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("It Was Me", action: close); Spacer()

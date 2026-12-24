@@ -675,6 +675,58 @@ class Alarm(Watched):
         self.assertEqual(m["held"], 500000); self.assertAlmostEqual(m["since"] + 978307200, start, delta=2)
 
 
+class Blame(Watched):
+    """Which command did it: only what the agent reported, and "likely" only with evidence."""
+    n = 0
+    def note(self, command, event="PreToolUse", id=None, cwd=None, **more):
+        if event == "PreToolUse": Blame.n += 1
+        d = dict(hook_event_name=event, tool_name="Bash", tool_use_id=id or f"t{Blame.n}", cwd=cwd or self.w, tool_input=dict(command=command, **more))
+        r = subprocess.run([BIN, "note"], input=json.dumps(d), capture_output=True, text=True, env={**os.environ, "OHPHEW_HOME": self.home})
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))  # anything else could disturb the agent
+    def ran(self, command, act, **k):
+        def go(): self.note(command, **k); act(); self.note(command, "PostToolUse", **k)
+        return self.moment(go).get("culprit")
+    def log(self): return [json.loads(l) for l in Path(self.home, "commands.jsonl").read_text().split("\n") if l]
+    def files(self, *names, n=8):
+        for d in names:
+            for i in range(n): self.write(f"{d}/{i}.txt", f"{d} {i}")
+
+    def test_names_the_command_that_deleted(self):
+        self.files("Photos", "Old Mail", "c", "d", "keep"); self.watch(self.w); wipe = lambda d: lambda: shutil.rmtree(f"{self.w}/{d}")
+        self.note("ls -la"); self.note("ls -la", "PostToolUse")
+        c = self.ran("cd ..; rm -rf work/Photos\n", wipe("Photos"), cwd=self.tmp)
+        self.assertEqual((c["agent"], c["command"], c["likely"]), ("Claude Code", "cd ..; rm -rf work/Photos", True))
+        self.assertIn("Likely Claude Code: rm -rf work/Photos", self.cli("history")); self.assertIn("Likely Claude Code", self.cli("changes", "--at", "last"))
+        self.assertTrue(self.ran("rm -rf Old\\ Mail", wipe("Old Mail"), cwd=self.tmp)["likely"])
+        self.assertRegex(self.ran("echo hello\n" * 40 + "rm -rf d", wipe("d"))["command"], "^…rm -rf d$")
+        self.assertTrue(self.ran("find . -name '*.txt' -delete", wipe("c"))["likely"])
+
+    def test_no_false_accusation(self):
+        self.files("a", "b", "c", "d", "e", n=30); self.watch(self.w); wipe = lambda d: lambda: shutil.rmtree(f"{self.w}/{d}")
+        self.assertFalse(self.ran("rm -rf /tmp/elsewhere/build", wipe("a"))["likely"])  # deletes, but something else
+        self.assertFalse(self.ran("npm test", wipe("b"))["likely"])
+        time.sleep(2.5); self.assertNotIn("culprit", self.moment(wipe("c")))            # nothing ran any more
+        self.assertIsNone(self.ran("npm test", lambda: self.write("new.txt")))          # a new file is nothing to explain
+        self.assertIsNone(self.ran("cat e/1.txt", lambda: os.unlink(self.w + "/e/1.txt")))  # no alarm and no evidence: say nothing
+
+    def test_still_running_failed_and_in_the_background(self):
+        self.files("a", "b", "c"); self.watch(self.w)
+        self.assertTrue(self.moment(lambda: [self.note("rm -rf a; sleep 60"), shutil.rmtree(self.w + "/a")])["culprit"]["likely"])
+        self.note("rm -rf a; sleep 60", "PostToolUseFailure"); self.assertIn("end", self.log()[-1])
+        self.note("sh wipe.sh", run_in_background=True); self.note("sh wipe.sh", "PostToolUse", run_in_background=True); self.assertNotIn("end", self.log()[-1])
+
+    def test_commands_are_private_and_soon_forgotten(self):
+        self.files("a"); self.cli("sessions"); self.note("one"); f = Path(self.home, "commands.jsonl"); self.assertEqual(f.stat().st_mode & 0o777, 0o600)
+        old = self.log()[0]; old["start"] -= 3700; f.write_text(json.dumps(old) + "\nnot json\n"); self.note("two"); self.assertEqual([e["command"] for e in self.log()], ["two"])
+        f.write_text(json.dumps(old)); w = self.watch(self.w); self.until(lambda: not self.log(), "old commands to go although nothing changes"); self.end(w); self.note("two")
+        many = [threading.Thread(target=self.note, args=(f"c{i}",), kwargs={"id": f"c{i}"}) for i in range(12)]; [t.start() for t in many]; [t.join() for t in many]
+        self.assertEqual(len(self.log()), 13)
+        for junk in ("", "[]", '{"tool_name":"Bash"}', '{"tool_name":"Edit","tool_use_id":"x","tool_input":{}}'):
+            self.assertEqual(subprocess.run([BIN, "note"], input=junk, text=True, capture_output=True, env={**os.environ, "OHPHEW_HOME": self.home}).returncode, 0)
+        self.assertEqual(len(self.log()), 13)
+        text = self.cli("connect", "claude"); self.assertEqual(set(json.loads(text[text.index("{"):])["hooks"]), {"PreToolUse", "PostToolUse", "PostToolUseFailure"})
+
+
 class DiskFull(Case):
     """Uses a small disk image of its own, never the real disk."""
     def setUp(self):

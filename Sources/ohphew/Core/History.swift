@@ -17,6 +17,7 @@ struct Checkpoint: Codable, Identifiable {
     var lost: Int?, rewritten: Int?
     var held: Int64?               // size of the old versions that only the history still has
     var since: Date?               // when the first of these changes was noticed
+    var culprit: Culprit?          // the command that was probably behind it, if an agent reports its commands
     /// Worth interrupting someone for.
     var alarming: Bool { !byUndo && (manyDeleted || manyEdited) }
     var manyDeleted: Bool { let n = lost ?? deleted; return n >= 20 || n >= 5 && n * 3 >= files + n }
@@ -58,7 +59,8 @@ final class History {
         return zip(all, all.dropFirst()).filter { $0.folders == $1.folders && !$1.summary.isEmpty }.map(\.1).reversed()
     }
 
-    private func describe(_ c: inout Checkpoint, _ a: Tree, _ b: Tree) {
+    /// Returns where something was deleted, overwritten or moved away.
+    @discardableResult private func describe(_ c: inout Checkpoint, _ a: Tree, _ b: Tree) -> [String] {
         let changes = compare(a, b), rows = summarize(changes, a, b)
         c.summary = rows.isEmpty ? "" : headline(rows).isEmpty ? "folders changed" : headline(rows)
         c.deleted = rows.filter { $0.kind == .deleted && (!$0.isFolder || $0.whole) }.reduce(0) { $0 + $1.files }
@@ -71,6 +73,7 @@ final class History {
         c.held = gone.reduce(0) { $0 + (a[$1.path]?.size ?? 0) }
         let order: [Change.Kind] = [.deleted, .edited, .moved, .created]
         c.names = order.flatMap { k in rows.filter { $0.kind == k } }.prefix(3).map { lastName($0.path) }
+        return rows.filter { $0.kind != .created }.map { $0.from ?? $0.path }
     }
 
     /// Files that git or a build tool deletes and rewrites all the time. Folders with everyday names such as "build" count only
@@ -101,10 +104,12 @@ final class History {
         let entries = try folders.flatMap { try list($0) }
         var new = Checkpoint(id: newID(), time: Date(), folders: folders, files: entries.lazy.filter { !$0.isDir }.count, cloudOnly: entries.lazy.filter(\.cloudOnly).count, agents: agents)
         if let last {
-            describe(&new, try Tree.load(path(last.id), folders), Tree(entries))
+            let gone = describe(&new, try Tree.load(path(last.id), folders), Tree(entries))
             if new.summary.isEmpty { return nil }
             new.since = since.map { max($0, last.time) } ?? last.time
             new.byUndo = undos().contains { t in lookup(t.dir + "/report.json").map { Double($0.mtime) / 1e9 > last.time.timeIntervalSince1970 } ?? false }
+            // A mere coincidence in time is worth mentioning only when there is an alarm.
+            if !gone.isEmpty, !new.byUndo, let c = store.commands.culprit(gone, from: new.since!, to: new.time), c.likely || new.alarming { new.culprit = c }
         }
         let part = path(new.id) + ".part"
         do {
@@ -200,6 +205,7 @@ final class History {
             describe(&next, try Tree.load(path(all[i - 1].id), next.folders), try Tree.load(path(next.id), next.folders))
             next.agents = Array(Set(next.agents + c.agents)).sorted()
             next.byUndo = next.byUndo || c.byUndo
+            if next.culprit == nil || c.culprit?.likely == true && next.culprit?.likely == false { next.culprit = c.culprit }
             next.since = c.since ?? next.since
             try save(next, in: path(next.id))
             all[i + 1] = next

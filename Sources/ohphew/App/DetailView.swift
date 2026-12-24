@@ -38,6 +38,7 @@ struct DetailView: View {
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 if !model.pending.isEmpty { Text(headline(model.pending.map(\.change))).font(.title3.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 12) }
+                if let c = model.culprit { Text(c.words).font(.callout).quiet().lineLimit(2).textSelection(.enabled).help(c.command + "\nin " + pretty(c.folder)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 4) }
                 List(model.groups) { g in
                     if g.lines.count == 1 { row(g.lines[0]) } else {
                         groupRow(g)

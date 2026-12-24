@@ -35,7 +35,8 @@ struct TimelineView: View {
             Text(m.names.joined(separator: ", ")).font(.caption).quiet().lineLimit(1)
             if let all = model.restored[m.id] {
                 HStack(spacing: 4) { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green); Text(all ? "Restored" : "Partly restored").quiet() }.font(.caption)
+            } else if let c = m.culprit { Text(c.words).font(.caption).quiet().lineLimit(2)
             } else if m.alarming, !m.agents.isEmpty { Text(m.agents.joined(separator: ", ") + " running").font(.caption).quiet().lineLimit(2) }
-        }.padding(.vertical, 3).help(m.summary + (m.agents.isEmpty ? "" : "\n\(m.agents.joined(separator: ", ")) running at the time. macOS does not reveal which app made a change."))
+        }.padding(.vertical, 3).help(m.summary + (m.culprit.map { "\n\($0.words)" } ?? "") + (m.agents.isEmpty ? "" : "\n\(m.agents.joined(separator: ", ")) running at the time. macOS does not reveal which app made a change."))
     }
 }

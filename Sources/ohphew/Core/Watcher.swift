@@ -6,7 +6,7 @@ import Foundation
 final class Watcher: @unchecked Sendable {
     private let store: Store, queue = DispatchQueue(label: "ohphew.watch")
     private var stream: FSEventStreamRef?, timer: DispatchSourceTimer?, lock: Int32 = -1
-    private var first: Date?, last = Date(), agents = Set<String>(), notBefore = Date.distantPast, lastPrune = Date.distantPast
+    private var first: Date?, last = Date(), agents = Set<String>(), notBefore = Date.distantPast, lastPrune = Date.distantPast, lastTidy = Date.distantPast
     // Many different files at once. Counted by path, so one log file that never stops growing cannot hold up the alarm.
     private var seen = Set<String>(), weight = 0, lastNew = Date(), many: Date?, manyNotBefore = Date.distantPast
     private var several: Date?                                   // when the third different file changed: more than a log file
@@ -74,8 +74,9 @@ final class Watcher: @unchecked Sendable {
     }
 
     private func tick() {
-        guard let begun = first else { return }
         let now = Date()
+        if now.timeIntervalSince(lastTidy) > 300 { lastTidy = now; store.commands.tidy() }
+        guard let begun = first else { return }
         if agents.isEmpty { agents = runningAgents() }
         // Many files: do not wait for silence, someone may want to undo right now. Two seconds without another file is enough,
         // and ten seconds at most; if it goes on after that, the next checkpoint joins this one.
