@@ -16,6 +16,7 @@ import SwiftUI
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         status.button?.image = NSImage(systemSymbolName: "arrow.uturn.backward.circle", accessibilityDescription: "OhPhew")
         status.menu = NSMenu(); status.menu!.delegate = self
+        status.isVisible = true  // macOS remembers a hidden icon, and without it the app cannot be found
 
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 580), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "OhPhew"; window.isReleasedWhenClosed = false; window.delegate = self
