@@ -455,14 +455,6 @@ class Upkeep(Watched):
     def test_only_one_watcher(self):
         self.sample(); self.watch(self.w); q = self.watch(ok=False); self.assertEqual(q.wait(), 1)
 
-    def test_only_one_app(self):
-        def ui(home): p = subprocess.Popen([BIN, "ui"], stdout=subprocess.PIPE, text=True, env={**os.environ, "OHPHEW_HOME": home, "OHPHEW_REHEARSE": "wait;" * 20}); self.addCleanup(self.end, p); return p
-        first = ui(self.home); time.sleep(1.5)
-        many = [ui(self.home) for _ in range(3)]
-        for p in many: self.assertEqual((p.wait(10), p.stdout.read().replace("unknown step wait\n", "")), (0, "OhPhew is already open.\n"))
-        self.assertIsNone(first.poll()); self.end(first, signal.SIGKILL)   # a crash must not lock anyone out
-        again = ui(self.home); time.sleep(1.5); self.assertIsNone(again.poll())
-
     def test_folder_that_may_not_be_read_is_not_a_deletion(self):
         """What a refused privacy prompt looks like. It must not appear as "everything deleted"."""
         self.sample(); p = self.watch(self.w); os.chmod(self.w, 0); self.addCleanup(os.chmod, self.w, 0o755)
@@ -733,6 +725,24 @@ class Blame(Watched):
             self.assertEqual(subprocess.run([BIN, "note"], input=junk, text=True, capture_output=True, env={**os.environ, "OHPHEW_HOME": self.home}).returncode, 0)
         self.assertEqual(len(self.log()), 13)
         text = self.cli("connect", "claude"); self.assertEqual(set(json.loads(text[text.index("{"):])["hooks"]), {"PreToolUse", "PostToolUse", "PostToolUseFailure"})
+
+
+class Window(Watched):
+    """The app itself. Opens windows for some seconds."""
+    def test_app_claims_nothing_before_it_has_looked(self):
+        self.sample(); w = self.watch(self.w); self.moment(lambda: shutil.rmtree(self.w + "/Invoices")); self.end(w)
+        p = subprocess.run([BIN, "ui"], capture_output=True, text=True, timeout=40, env={**os.environ, "OHPHEW_HOME": self.home, "OHPHEW_HANG": "14", "OHPHEW_REHEARSE": f"wait;wait;state;shot:{os.environ.get('SHOTS', self.tmp)}/hang.png;" + "wait;" * 12 + "state"})
+        early, late = [l for l in p.stdout.split("\n") if l.startswith("state:")]
+        self.assertEqual(early, "state: Checking work | Not protecting yet | 0 | Not protecting yet: chec")
+        self.assertRegex(late, r"^state: Protecting work \| 2 files .* \| 1 \| Everything is protected")
+
+    def test_only_one_app(self):
+        def ui(home): p = subprocess.Popen([BIN, "ui"], stdout=subprocess.PIPE, text=True, env={**os.environ, "OHPHEW_HOME": home, "OHPHEW_REHEARSE": "wait;" * 20}); self.addCleanup(self.end, p); return p
+        first = ui(self.home); time.sleep(1.5)
+        many = [ui(self.home) for _ in range(3)]
+        for p in many: self.assertEqual((p.wait(10), p.stdout.read().replace("unknown step wait\n", "")), (0, "OhPhew is already open.\n"))
+        self.assertIsNone(first.poll()); self.end(first, signal.SIGKILL)   # a crash must not lock anyone out
+        again = ui(self.home); time.sleep(1.5); self.assertIsNone(again.poll())
 
 
 class DiskFull(Case):

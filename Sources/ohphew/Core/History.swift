@@ -101,6 +101,10 @@ final class History {
         guard !folders.isEmpty else { return nil }
         for n in names(store.checkpoints) where n.hasSuffix(".part") { try destroyStored(path(n)) }
         let all = checkpoints(), last = all.last.flatMap { $0.folders == folders ? $0 : nil }
+        #if TESTHOOKS
+        // Like macOS asking for permission: the first look at the folders hangs.
+        if let s = ProcessInfo.processInfo.environment["OHPHEW_HANG"].flatMap(Double.init) { unsetenv("OHPHEW_HANG"); Thread.sleep(forTimeInterval: s) }
+        #endif
         let entries = try folders.flatMap { try list($0) }
         var new = Checkpoint(id: newID(), time: Date(), folders: folders, files: entries.lazy.filter { !$0.isDir }.count, cloudOnly: entries.lazy.filter(\.cloudOnly).count, agents: agents)
         if let last {

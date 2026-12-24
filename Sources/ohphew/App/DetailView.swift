@@ -10,6 +10,7 @@ struct DetailView: View {
         VStack(spacing: 0) {
             if let p = model.problem { banner(.red, "exclamationmark.triangle.fill", p) {} }
             if model.config.paused { banner(.orange, "pause.circle.fill", "Paused. Changes are not being recorded.") { Button("Resume") { model.togglePause() } } }
+            if model.slow, model.waiting { banner(.orange, "hourglass", "Not protecting yet. If macOS asks for access to your folders, click Allow.") {} }
             if let gaps = model.gaps {
                 notice(gaps) { Button("Show…") { showGaps = true }.popover(isPresented: $showGaps) { GapsView(model: model) } }
             }
@@ -32,10 +33,10 @@ struct DetailView: View {
             if let e = model.error { banner(.red, "exclamationmark.triangle.fill", e) {} }
             if let r = model.report { outcome(r) }
             if model.lines.isEmpty {
-                VStack(spacing: 8) {
+                if model.waiting { ProgressView("Looking at your folders…").frame(maxWidth: .infinity, maxHeight: .infinity) } else { VStack(spacing: 8) {
                     Image(systemName: "checkmark.shield").font(.system(size: 40)).foregroundStyle(.secondary)
                     Text(model.moments.isEmpty ? "All quiet. Changes will appear here." : "Choose a moment on the left.").quiet()
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity) }
             } else {
                 if !model.pending.isEmpty { Text(headline(model.pending.map(\.change))).font(.title3.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 12) }
                 if let c = model.culprit { Text(c.words).font(.callout).quiet().lineLimit(2).textSelection(.enabled).help(c.command + "\nin " + pretty(c.folder)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 4) }

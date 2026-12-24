@@ -4,7 +4,7 @@ import SwiftUI
 struct TimelineView: View {
     @ObservedObject var model: Model
     var body: some View {
-        if model.moments.isEmpty {
+        if model.moments.isEmpty, model.waiting { Color.clear } else if model.moments.isEmpty {
             VStack(spacing: 8) {
                 Image(systemName: "clock").font(.system(size: 30)).foregroundStyle(.secondary)
                 Text("Nothing has changed yet").quiet()

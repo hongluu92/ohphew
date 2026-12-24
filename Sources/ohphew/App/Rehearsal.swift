@@ -44,6 +44,7 @@ extension AppDelegate {
                 case "sheet": photo(window.attachedSheet, arg)
                 case "pause": pause()
                 case "status": while model.changing { try? await Task.sleep(for: .seconds(0.05)) }; print(model.config.folders.map(lastName), model.error ?? "ok")
+                case "state": print("state:", window.title, "|", window.subtitle, "|", model.moments.count, "|", bar?.items.first { $0.itemIdentifier.rawValue == "status" }?.toolTip?.prefix(24) ?? "")
                 case "size": let p = arg.split(separator: "x").compactMap { Double($0) }; window.setContentSize(NSSize(width: p[0], height: p[1]))
                 case "return": if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36) { _ = window.performKeyEquivalent(with: e); window.sendEvent(e) }
                 case "menus":

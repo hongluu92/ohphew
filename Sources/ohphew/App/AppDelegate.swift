@@ -7,7 +7,8 @@ import SwiftUI
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, NSMenuItemValidation, NSToolbarDelegate {
     let model: Model
     var window: NSWindow!, panel: NSPanel?, panelMoment: Checkpoint?, status: NSStatusItem!
-    private var changes: AnyCancellable?, bar: NSToolbar?
+    private var changes: AnyCancellable?
+    var bar: NSToolbar?
     init(_ store: Store) { model = Model(store) }
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -62,8 +63,8 @@ import SwiftUI
             window.setFrame(NSRect(origin: window.frame.origin, size: size), display: true)
         }
         guard !empty else { window.title = "OhPhew"; window.subtitle = ""; return }
-        let title = (model.config.paused ? "Paused: " : "Protecting ") + model.folders.map(lastName).joined(separator: ", ")
-        let subtitle = "\(model.files.formatted()) files · history uses about \(ByteCountFormatter.string(fromByteCount: model.size, countStyle: .file))"
+        let title = (model.config.paused ? "Paused: " : model.problem != nil ? "Not protecting " : model.waiting ? "Checking " : "Protecting ") + model.folders.map(lastName).joined(separator: ", ")
+        let subtitle = model.waiting ? "Not protecting yet" : "\(model.files.formatted()) files · history uses about \(ByteCountFormatter.string(fromByteCount: model.size, countStyle: .file))"
         if window.title != title { window.title = title }
         if window.subtitle != subtitle { window.subtitle = subtitle }
         for i in bar?.items ?? [] {
@@ -73,10 +74,10 @@ import SwiftUI
     }
     private func showStatus(_ i: NSToolbarItem) {
         let stopped = !model.on || model.problem != nil
-        let words = stopped ? "Not protecting" : model.gaps ?? "Everything is protected"
+        let words = stopped ? "Not protecting" : model.waiting ? "Not protecting yet: checking your folders" : model.gaps ?? "Everything is protected"
         guard let view = i.view as? NSImageView else { return }
-        view.image = NSImage(systemSymbolName: stopped ? "shield.slash" : model.gaps == nil ? "checkmark.shield.fill" : "exclamationmark.shield.fill", accessibilityDescription: words)
-        view.contentTintColor = stopped || model.gaps != nil ? .systemOrange : .systemGreen
+        view.image = NSImage(systemSymbolName: stopped ? "shield.slash" : model.waiting ? "shield" : model.gaps == nil ? "checkmark.shield.fill" : "exclamationmark.shield.fill", accessibilityDescription: words)
+        view.contentTintColor = model.waiting ? .secondaryLabelColor : stopped || model.gaps != nil ? .systemOrange : .systemGreen
         i.toolTip = words + ". Up to a week of history is kept; the oldest goes first when the disk runs low."
     }
     private func showPause(_ i: NSToolbarItem) {
@@ -148,7 +149,7 @@ import SwiftUI
         menu.removeAllItems()
         func add(_ title: String, _ action: Selector?, on: Bool = false) { let i = menu.addItem(withTitle: title, action: action, keyEquivalent: ""); i.target = self; i.state = on ? .on : .off }
         let names = model.folders.map(lastName).joined(separator: ", ")
-        add(model.problem != nil ? "Not protecting: open for details" : model.config.folders.isEmpty ? "Not set up yet" : model.config.paused ? "Paused" : "Protecting \(names)", nil)
+        add(model.problem != nil ? "Not protecting: open for details" : model.config.folders.isEmpty ? "Not set up yet" : model.config.paused ? "Paused" : model.waiting ? "Not protecting yet: checking folders" : "Protecting \(names)", nil)
         menu.addItem(.separator())
         for m in model.moments.prefix(5) {
             let i = menu.addItem(withTitle: "\(model.time(m))  \(m.summary)\(model.restored[m.id] == nil ? "" : " ✓")", action: #selector(showMoment(_:)), keyEquivalent: "")

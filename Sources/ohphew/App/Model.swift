@@ -27,6 +27,8 @@ import SwiftUI
     @Published var busy: String?
     @Published var error: String?
     @Published var problem: String?       // the background watch cannot do its job
+    @Published var ready = false          // the folders have been looked at since the watch began; until then nothing is protected for sure
+    @Published var slow = false           // that takes a while, maybe because macOS is asking for permission
     @Published var report: Report?
     @Published var canUndoRestore = false
     @Published var files = 0
@@ -50,7 +52,9 @@ import SwiftUI
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.problem = problem
-                guard let made else { return }
+                let first = problem == nil && !self.ready
+                if first { (self.ready, self.slow) = (true, false) }
+                guard let made else { if first { self.load(follow: true) }; return }  // an earlier attempt may have been locked out
                 self.alarm(made)
                 self.load(follow: true)
             }
@@ -81,7 +85,12 @@ import SwiftUI
     }
     var on: Bool { !config.folders.isEmpty && !config.paused }
 
+    /// Meant to protect, but the first look at the folders is not finished. While macOS asks for permission it hangs right there.
+    var waiting: Bool { on && !ready && problem == nil }
+
     func watch() {
+        (ready, slow) = (false, false)
+        Task { try? await Task.sleep(for: .seconds(2)); slow = waiting }
         do {
             let history = try History(store)
             if history.config.folders.isEmpty { try store.locked { try history.recoverConfig() } }
