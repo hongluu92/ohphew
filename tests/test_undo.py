@@ -455,6 +455,14 @@ class Upkeep(Watched):
     def test_only_one_watcher(self):
         self.sample(); self.watch(self.w); q = self.watch(ok=False); self.assertEqual(q.wait(), 1)
 
+    def test_only_one_app(self):
+        def ui(home): p = subprocess.Popen([BIN, "ui"], stdout=subprocess.PIPE, text=True, env={**os.environ, "OHPHEW_HOME": home, "OHPHEW_REHEARSE": "wait;" * 20}); self.addCleanup(self.end, p); return p
+        first = ui(self.home); time.sleep(1.5)
+        many = [ui(self.home) for _ in range(3)]
+        for p in many: self.assertEqual((p.wait(10), p.stdout.read().replace("unknown step wait\n", "")), (0, "OhPhew is already open.\n"))
+        self.assertIsNone(first.poll()); self.end(first, signal.SIGKILL)   # a crash must not lock anyone out
+        again = ui(self.home); time.sleep(1.5); self.assertIsNone(again.poll())
+
     def test_folder_that_may_not_be_read_is_not_a_deletion(self):
         """What a refused privacy prompt looks like. It must not appear as "everything deleted"."""
         self.sample(); p = self.watch(self.w); os.chmod(self.w, 0); self.addCleanup(os.chmod, self.w, 0o755)

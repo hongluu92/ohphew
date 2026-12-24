@@ -25,6 +25,7 @@ import SwiftUI
         // The model announces a change just before it happens, so look at it a moment later.
         changes = model.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in self?.refresh() }
         model.alarm = { [weak self] in self?.alarm($0) }
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(open), name: showYourself, object: model.store.root, suspensionBehavior: .deliverImmediately)
         model.watch()
         // Opened at login: stay out of the way.
         if model.config.folders.isEmpty || !ProcessInfo.processInfo.arguments.contains("--quiet") { open() }
@@ -192,7 +193,20 @@ import SwiftUI
     }
 }
 
+private let showYourself = Notification.Name("local.ohphew.show")
+
+/// Only one app per history, wherever the copies of it lie. A second one brings up the window of the first and ends.
+private func isOnlyApp(_ store: Store) -> Bool {
+    let fd = Darwin.open(store.root + "/app.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)  // stays open, and so locked, until the app ends
+    guard fd >= 0, flock(fd, LOCK_EX | LOCK_NB) != 0, errno == EWOULDBLOCK else { return true }
+    DistributedNotificationCenter.default().postNotificationName(showYourself, object: store.root, userInfo: nil, deliverImmediately: true)
+    // The other one may be on its way out, as in an update.
+    for _ in 0..<20 { usleep(50_000); if flock(fd, LOCK_EX | LOCK_NB) == 0 { return true } }
+    return false
+}
+
 @MainActor func runWindow(_ store: Store) {
+    guard isOnlyApp(store) else { say("OhPhew is already open."); return }
     let app = NSApplication.shared, delegate = AppDelegate(store)
     app.delegate = delegate
     app.setActivationPolicy(.accessory)

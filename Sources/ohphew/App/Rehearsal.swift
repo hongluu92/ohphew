@@ -7,6 +7,7 @@ extension AppDelegate {
     /// OHPHEW_REHEARSE="protect:DIR run:SCRIPT alarm:a.png panelundo shot:b.png undo quit": uses the app's own buttons and draws it to files.
     func rehearse() {
         guard let script = ProcessInfo.processInfo.environment["OHPHEW_REHEARSE"] else { return }
+        status.isVisible = false  // not to be mistaken for the real app
         /// Asks the window server, which also draws the toolbar and materials. An app may do that for its own windows without permission.
         func photo(_ w: NSWindow?, _ file: String) {
             typealias Take = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
