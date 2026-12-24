@@ -488,6 +488,15 @@ class Upkeep(Watched):
         h = self.history(); self.assertEqual([m["summary"] for m in h], ["1 deleted", "7 deleted, 1 new"])
         self.cli("restore", "--since", h[-1]["id"], "--all"); self.same(states[1])
 
+    def test_earlier_today_is_thinned_except_around_an_alarm(self):
+        for i in range(30): self.write(f"r/{i}")
+        self.sample(); p = self.watch(self.w)
+        for act in (lambda: self.write("one"), lambda: self.write("two"), lambda: shutil.rmtree(self.w + "/r"), lambda: self.write("three")): self.moment(act); time.sleep(0.4)
+        self.end(p); q = time.time() % 900 / 3600; early = 3 + q  # all of them in one quarter of an hour
+        self.age([early - 0.02, early - 0.05, early - 0.08, early - 0.11, 1.5]); self.watch(); self.until(lambda: len(self.points()) == 3, "thinning")
+        self.assertEqual([m["summary"] for m in self.history()], ["1 new", "30 deleted"])
+        self.cli("restore", "--at", self.history()[1]["id"], "--all"); self.assertEqual(len(os.listdir(self.w + "/r")), 30)
+
     def test_low_disk_drops_old_history_but_never_the_last_hour(self):
         self.sample(); p = self.watch(self.w); self.moment(lambda: self.write("a")); self.moment(lambda: self.write("b")); before = describe(self.w)
         self.moment(lambda: shutil.rmtree(self.w + "/Invoices")); self.end(p); self.age([5, 3, 0.5, 0])
@@ -580,6 +589,59 @@ class Guard(Watched):
             i = next(i for i, x in enumerate(old) if x.endswith(b"/app")) + 1; st = os.stat(self.w + "/app/node_modules")
             old[i:i] = [f"{st.st_mode} 0 0 {st.st_ino} 1 1 {self.w}/app/node_modules".encode(), f"33188 0 1 999 1 1 {self.w}/app/node_modules/x.js".encode()]; l.write_bytes(b"\0".join(old))
         self.watch(); time.sleep(1.5); self.assertEqual(self.history(), [])
+
+
+class Alarm(Watched):
+    """When to speak up: quickly although the folder is busy, once per accident, and not about everyday work."""
+    def busy(self):
+        stop = threading.Event(); self.addCleanup(stop.set); log = Path(self.w, "server.log")
+        def run():
+            while not stop.wait(0.3):
+                try: log.open("a").write("tick\n")
+                except OSError: pass
+        threading.Thread(target=run, daemon=True).start()
+    def alarms(self, p): return [l for l in p.lines if "to undo" in l]
+
+    def test_quick_although_something_keeps_writing(self):
+        for i in range(60): self.write(f"r/{i}.txt", f"report {i}"); self.write(f"q/{i}.txt", f"note {i}")
+        for what, act in (("deleted", lambda: [os.unlink(f"{self.w}/r/{i}.txt") for i in range(60)]), ("edited", lambda: [Path(f"{self.w}/q/{i}.txt").write_text("garbage") for i in range(60)])):
+            with self.subTest(what):
+                p = self.watch(self.w, AGENT_UNDO_QUIET="30"); self.busy(); time.sleep(3); act(); start = time.time()
+                self.until(lambda: self.alarms(p), "the alarm", 10); self.assertLess(time.time() - start, 8); self.assertRegex(self.alarms(p)[0], f"6[01] {what}"); self.end(p)
+
+    def test_folder_moved_away_while_busy(self):
+        for i in range(30): self.write(f"r/{i}.txt", f"report {i}")
+        p = self.watch(self.w, AGENT_UNDO_QUIET="30"); self.busy(); time.sleep(1); os.rename(self.w + "/r", self.tmp + "/trash")
+        self.until(lambda: self.alarms(p), "the alarm", 10)
+
+    def test_slow_deletion_ends_up_as_one_moment(self):
+        for i in range(80): self.write(f"r/{i}.txt", f"report {i}")
+        before = describe(self.w); p = self.watch(self.w, AGENT_UNDO_QUIET="30"); time.sleep(0.5)
+        for i in range(80): os.unlink(f"{self.w}/r/{i}.txt"); time.sleep(0.3)
+        self.until(lambda: any("80 deleted" in l for l in p.lines), "everything together", 15); self.assertGreater(len(self.alarms(p)), 1)
+        self.assertEqual([m["deleted"] for m in self.history()], [80]); self.cli("restore", "--at", "last", "--all"); self.same(before)
+
+    def git(self, *a): subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main", *a], cwd=self.w + "/app", check=True, capture_output=True)
+
+    def test_everyday_work_is_quiet_but_real_losses_are_not(self):
+        os.mkdir(self.w + "/app"); self.git("init"); self.write("app/package.json"); self.write("app/.gitignore", "dist\n"); self.git("add", "."); self.git("commit", "-m", "1"); self.git("checkout", "-b", "more")
+        for i in range(40): self.write(f"app/src/{i}.js", f"code {i}")
+        self.git("add", "."); self.git("commit", "-m", "2")
+        for i in range(40): self.write(f"app/dist/{i}.js"); self.write(f"photos/dist/{i}.jpg", f"p{i}")
+        p = self.watch(self.w)
+        for act in (lambda: self.git("checkout", "main"), lambda: self.git("gc", "--prune=now"), lambda: shutil.rmtree(self.w + "/app/dist")):
+            self.moment(act); time.sleep(0.3); self.assertEqual(self.alarms(p), [])
+        self.moment(lambda: self.git("checkout", "more")); self.assertEqual(self.alarms(p), [])
+        self.moment(lambda: shutil.rmtree(self.w + "/photos/dist")); self.until(lambda: len(self.alarms(p)) == 1, "photos are no build output")
+        self.moment(lambda: shutil.rmtree(self.w + "/app/src")); self.until(lambda: len(self.alarms(p)) == 2, "deleted sources")
+
+    def test_losing_the_git_history_itself_is_a_loss(self):
+        os.mkdir(self.w + "/app"); self.git("init"); self.write("app/a"); self.git("add", "."); self.git("commit", "-m", "1"); p = self.watch(self.w)
+        self.moment(lambda: shutil.rmtree(self.w + "/app/.git")); self.until(lambda: self.alarms(p), "the alarm")
+
+    def test_history_knows_when_it_began_and_what_it_costs(self):
+        self.write("big", b"x" * 500000); self.watch(self.w); time.sleep(1.2); start = time.time(); m = self.moment(lambda: os.unlink(self.w + "/big"))
+        self.assertEqual(m["held"], 500000); self.assertAlmostEqual(m["since"] + 978307200, start, delta=2)
 
 
 class DiskFull(Case):

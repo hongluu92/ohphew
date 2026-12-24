@@ -13,11 +13,15 @@ struct Checkpoint: Codable, Identifiable {
     var agents: [String] = []      // agents that were running meanwhile: a hint, not proof
     var byUndo = false             // includes a restore made with this app
     var edited: Int?               // files with new contents; missing in checkpoints of older versions
+    // The same without what comes back by itself: git's own files, build output, a switched branch. The alarm goes by these.
+    var lost: Int?, rewritten: Int?
+    var held: Int64?               // size of the old versions that only the history still has
+    var since: Date?               // when the first of these changes was noticed
     /// Worth interrupting someone for.
     var alarming: Bool { !byUndo && (manyDeleted || manyEdited) }
-    var manyDeleted: Bool { deleted >= 20 || deleted >= 5 && deleted * 3 >= files + deleted }
+    var manyDeleted: Bool { let n = lost ?? deleted; return n >= 20 || n >= 5 && n * 3 >= files + n }
     /// Editing is normal work, so this takes much more than deleting: hundreds of files, or a good part of everything.
-    var manyEdited: Bool { let n = edited ?? 0; return n >= 200 || n >= 20 && n * 3 >= files }
+    var manyEdited: Bool { let n = rewritten ?? edited ?? 0; return n >= 200 || n >= 20 && n * 3 >= files }
 }
 
 final class History {
@@ -55,16 +59,40 @@ final class History {
     }
 
     private func describe(_ c: inout Checkpoint, _ a: Tree, _ b: Tree) {
-        let rows = summarize(compare(a, b), a, b)
+        let changes = compare(a, b), rows = summarize(changes, a, b)
         c.summary = rows.isEmpty ? "" : headline(rows).isEmpty ? "folders changed" : headline(rows)
         c.deleted = rows.filter { $0.kind == .deleted && (!$0.isFolder || $0.whole) }.reduce(0) { $0 + $1.files }
         c.edited = rows.lazy.filter { $0.kind == .edited && !$0.isFolder && $0.detail == nil }.count
+        let switched = changes.lazy.filter { $0.kind == .edited && $0.path.hasSuffix("/.git/HEAD") }.map { parent(parent($0.path)) }
+        let gone = changes.filter { ($0.kind == .deleted || $0.kind == .edited && $0.detail == nil) && !$0.isFolder }
+        let real = gone.filter { g in !comesBack(g.path, a, b) && !switched.contains { isInside(g.path, $0) } }
+        c.lost = real.lazy.filter { $0.kind == .deleted }.count
+        c.rewritten = real.count - c.lost!
+        c.held = gone.reduce(0) { $0 + (a[$1.path]?.size ?? 0) }
         let order: [Change.Kind] = [.deleted, .edited, .moved, .created]
         c.names = order.flatMap { k in rows.filter { $0.kind == k } }.prefix(3).map { lastName($0.path) }
     }
 
-    /// Records the current state if anything changed since the last checkpoint.
-    func record(agents: [String] = []) throws -> Checkpoint? {
+    /// Files that git or a build tool deletes and rewrites all the time. Folders with everyday names such as "build" count only
+    /// next to a project file, and git's folder only while it still exists: losing all of it is a loss.
+    private func comesBack(_ path: String, _ a: Tree, _ b: Tree) -> Bool {
+        var p = parent(path)
+        while p.count > 1 {
+            switch lastName(p) {
+            case ".git": if b[p] != nil { return true }
+            case "__pycache__", ".next", ".build", "DerivedData", ".cache": return true
+            case "dist", "build", "target", "out", "coverage":
+                if ["package.json", "Cargo.toml", "Package.swift", "pyproject.toml", "setup.py", "CMakeLists.txt", "Makefile", "pom.xml", "build.gradle", "build.gradle.kts"].contains(where: { a[parent(p) + "/" + $0] != nil }) { return true }
+            default: break
+            }
+            p = parent(p)
+        }
+        return false
+    }
+
+    /// Records the current state if anything changed since the last checkpoint. `joining` is a checkpoint that was made early,
+    /// in the middle of the same accident: both become one moment, so that one restore brings everything back.
+    func record(agents: [String] = [], since: Date? = nil, joining: String? = nil) throws -> Checkpoint? {
         try recoverConfig()
         let folders = config.folders
         guard !folders.isEmpty else { return nil }
@@ -75,6 +103,7 @@ final class History {
         if let last {
             describe(&new, try Tree.load(path(last.id), folders), Tree(entries))
             if new.summary.isEmpty { return nil }
+            new.since = since.map { max($0, last.time) } ?? last.time
             new.byUndo = undos().contains { t in lookup(t.dir + "/report.json").map { Double($0.mtime) / 1e9 > last.time.timeIntervalSince1970 } ?? false }
         }
         let part = path(new.id) + ".part"
@@ -86,6 +115,10 @@ final class History {
             try save(new, in: part)
             try moveItem(part, path(new.id))
         } catch { try? destroyStored(part); throw error }
+        if let joining, last?.id == joining, !undos().contains(where: { $0.session.info.id.contains(joining) }) {
+            var all = checkpoints()
+            if all.count > 2, let early = all.first(where: { $0.id == joining }) { try drop(early, &all); return all.last }
+        }
         return new
     }
 
@@ -136,16 +169,20 @@ final class History {
 
     // MARK: Tidying up
 
-    /// Everything from the last day, then one checkpoint an hour, for a week. Older history goes first when the disk runs low,
+    /// Everything from the last hour, one checkpoint per quarter of an hour for a day, then one an hour for a week. In a busy
+    /// folder of 25,000 files, keeping all of a day would take several GB. The first day keeps both sides of every alarm. Older history goes first when the disk runs low,
     /// but never the last hour: that is where an accident would be. Age counts from when the next checkpoint replaced it:
     /// after a quiet month, the copy from before today's accident is a month old and the only one that has the files.
     func prune(now: Date = Date()) throws {
         let floor = Int64(ProcessInfo.processInfo.environment["AGENT_UNDO_MIN_FREE"] ?? "") ?? 3 << 30
         let busy = Set(sessions().filter { s in Transaction.all(s).contains { $0.report == nil } }.flatMap { [$0.info.before!, $0.info.after!].map(lastName) })
-        var all = checkpoints(), hour: Int?
+        var all = checkpoints(), kept: [Int]?
         for (c, next) in zip(all, all.dropFirst()).reversed() where !busy.contains(c.id) {
-            let age = now.timeIntervalSince(next.time), slot = Int(c.time.timeIntervalSince1970 / 3600)
-            if age > Self.keep || age > 86400 && slot == hour { try drop(c, &all) } else if age > 86400 { hour = slot }
+            let age = now.timeIntervalSince(next.time), step = age > 86400 ? 3600 : 900
+            if age > Self.keep { try drop(c, &all); continue }
+            if age <= 3600 { continue }
+            let slot = [step, Int(c.time.timeIntervalSince1970) / step]
+            if slot == kept, age > 86400 || !(c.alarming || next.alarming) { try drop(c, &all) } else { kept = slot }
         }
         while freeSpace(store.root) < floor, all.count > 1, case let c = all[0], now.timeIntervalSince(all[1].time) > 3600, !busy.contains(c.id) { try drop(c, &all) }
         for s in sessions() where now.timeIntervalSince1970 - Double(lookup(s.dir)?.mtime ?? 0) / 1e9 > Self.keep && Transaction.all(s).allSatisfy({ $0.report != nil }) { try destroyStored(s.dir) }
@@ -158,6 +195,7 @@ final class History {
             describe(&next, try Tree.load(path(all[i - 1].id), next.folders), try Tree.load(path(next.id), next.folders))
             next.agents = Array(Set(next.agents + c.agents)).sorted()
             next.byUndo = next.byUndo || c.byUndo
+            next.since = c.since ?? next.since
             try save(next, in: path(next.id))
             all[i + 1] = next
         }
@@ -165,6 +203,8 @@ final class History {
         try destroyStored(path(c.id))
         all.remove(at: i)
     }
+    /// Roughly what the history takes: old versions, plus about 330 bytes for every file in every copy (see bench/results).
+    func size() -> Int64 { checkpoints().reduce(0) { $0 + ($1.held ?? 0) + Int64($1.files) * 330 } }
     func forgetEverything() throws {
         for d in [store.undos, store.checkpoints] { for n in names(d) { try destroyStored(d + "/" + n) } }
     }

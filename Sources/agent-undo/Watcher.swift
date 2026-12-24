@@ -6,7 +6,11 @@ import Foundation
 final class Watcher: @unchecked Sendable {
     private let store: Store, queue = DispatchQueue(label: "agent-undo.watch")
     private var stream: FSEventStreamRef?, timer: DispatchSourceTimer?, lock: Int32 = -1
-    private var first: Date?, last = Date(), removed = 0, agents = Set<String>(), notBefore = Date.distantPast, lastPrune = Date.distantPast
+    private var first: Date?, last = Date(), agents = Set<String>(), notBefore = Date.distantPast, lastPrune = Date.distantPast
+    // Many different files at once. Counted by path, so one log file that never stops growing cannot hold up the alarm.
+    private var seen = Set<String>(), weight = 0, lastNew = Date(), many: Date?, manyNotBefore = Date.distantPast
+    private var several: Date?                                   // when the third different file changed: more than a log file
+    private var burst: (id: String, start: Date, last: Date)?   // the checkpoint made early during the current accident
     private let quiet: Double
     /// Called on the watcher's queue: a new moment, or nil plus a problem to show (nil, nil when a problem is over).
     var report: (Checkpoint?, String?) -> Void = { _, _ in }
@@ -52,10 +56,20 @@ final class Watcher: @unchecked Sendable {
     }
 
     private func noticed(_ paths: [String], _ flags: UnsafeBufferPointer<FSEventStreamEventFlags>) {
+        let now = Date()
         for (p, f) in zip(paths, flags) where !p.hasSuffix("/" + ignoredName) && !p.contains("/node_modules/") {
-            if first == nil { first = Date(); agents = [] }
-            last = Date()
-            if f & UInt32(kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagMustScanSubDirs) != 0 { removed += 1 }
+            if first == nil { first = now; agents = [] }
+            last = now
+            if f & UInt32(kFSEventStreamEventFlagMustScanSubDirs) != 0 { weight += 20; lastNew = now }
+            else if !p.contains("/.git/"), seen.count < 100_000 {
+                let gone = f & UInt32(kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemRenamed) != 0 && lookup(p) == nil
+                let folder = f & UInt32(kFSEventStreamEventFlagItemIsDir) != 0
+                guard gone || !folder, seen.insert(gone ? p + "\0" : p).inserted else { continue }
+                weight += folder ? 20 : 1  // a folder that is moved away is a single event, whatever is in it
+                lastNew = now
+            }
+            if weight >= 3, several == nil { several = now }
+            if weight >= 20, many == nil { many = now }
         }
     }
 
@@ -63,23 +77,28 @@ final class Watcher: @unchecked Sendable {
         guard let begun = first else { return }
         let now = Date()
         if agents.isEmpty { agents = runningAgents() }
-        // Many removals: do not wait long, someone may want to undo right now.
-        let calm = now.timeIntervalSince(last) >= (removed >= 20 ? min(quiet, 2) : quiet)
-        guard now >= notBefore, calm || now.timeIntervalSince(begun) > 300 else { return }
-        (first, removed) = (nil, 0)
+        // Many files: do not wait for silence, someone may want to undo right now. Two seconds without another file is enough,
+        // and ten seconds at most; if it goes on after that, the next checkpoint joins this one.
+        let urgent = many.map { now >= manyNotBefore && (now.timeIntervalSince(lastNew) >= min(quiet, 2) || now.timeIntervalSince($0) > 10) } ?? false
+        guard urgent || now >= notBefore && (now.timeIntervalSince(last) >= quiet || now.timeIntervalSince(begun) > 300) else { return }
+        let joining = burst.flatMap { urgent && (several ?? now).timeIntervalSince($0.last) < min(quiet / 2, 3) && now.timeIntervalSince($0.start) < 300 ? $0 : nil }
+        (first, many, several, weight) = (nil, nil, nil, 0); seen.removeAll()
         do {
             let history = try History(store)
             if history.config.paused { return }
             let made = try store.locked {
                 _ = try history.recover()
-                let made = try history.record(agents: agents.union(runningAgents()).sorted())
+                let made = try history.record(agents: agents.union(runningAgents()).sorted(), since: begun, joining: joining?.id)
                 if now.timeIntervalSince(lastPrune) > 600 { try history.prune(); lastPrune = now }
                 return made
             }
-            notBefore = Date().addingTimeInterval(Date().timeIntervalSince(now) * 20)  // at most about 5% of one core
+            let end = Date(), cost = end.timeIntervalSince(now)
+            (notBefore, manyNotBefore) = (end.addingTimeInterval(cost * 20), end.addingTimeInterval(cost * 4))  // at most about 5% of one core, 20% in an accident
+            if let made { burst = urgent ? (made.id, joining?.start ?? now, end) : nil }
             report(made, nil)
         } catch {
-            first = first ?? now; last = now; notBefore = now.addingTimeInterval(10)
+            first = first ?? begun; last = now; notBefore = now.addingTimeInterval(10); manyNotBefore = notBefore
+            if urgent { many = now }
             report(nil, "\(error)")
         }
     }

@@ -38,15 +38,14 @@ swift build -c release
 .build/release/agent-undo undo-restore --at last
 ```
 
-Or with one restore point that you set yourself: `start FOLDER`, `changes`, `stop`, `restore --all`, `undo-restore`. See `agent-undo help`.
-
 It looks at the files, not at the agent, so it should work with any of them, including desktop agents that click around. So far it has been tried with Claude Code.
 
 ## How it works
 
 - **When files change** and things calm down, the app makes a copy-on-write clone of the chosen folders. File data is shared with the originals, so 100,000 files take about 3 seconds and 33 MB.
+- **When many files go at once** it does not wait: about two seconds after the last one it makes the clone and warns, even if other files keep changing. Git's own files, build output and switched branches raise no alarm.
 - **Two clones in a row** are one moment. Restoring it keeps everything that was edited after it.
-- **History** keeps everything from the last day, then one clone an hour for a week, and less if the disk runs low.
+- **History** keeps everything from the last hour, a clone every 15 minutes for a day (and all around an alarm), then one an hour for a week, and less if the disk runs low. The window shows about how much space it takes.
 - **Restore** swaps items back one atomic rename at a time. Nothing is deleted: what a restore displaces is kept, so the restore can be undone too. If it is interrupted, the next command finishes it.
 - **Newer work wins.** A file that changed after the agent finished is left alone and reported, unless you ask to replace it (your version is saved first).
 

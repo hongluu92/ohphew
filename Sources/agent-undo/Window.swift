@@ -35,9 +35,12 @@ import SwiftUI
     }
     @Published var previews: [URL] = []
     var alarm: (Checkpoint) -> Void = { _ in }
+    @Published var newest: Checkpoint?    // the last copy, with what could not be stored in it
+    @Published var size: Int64 = 0
+    @Published var startsAtLogin = true   // stays true where it cannot be changed (not started as an app)
     private var next: (() -> Void)?
     private var settling = false          // the selection is being set together with its lines
-    private var newest: String? { (moments.first { !$0.byUndo } ?? moments.first)?.id }  // an undo is a moment too, but nobody wants to be taken to it
+    private var newestMoment: String? { (moments.first { !$0.byUndo } ?? moments.first)?.id }  // an undo is a moment too, but nobody wants to be taken to it
 
     init(_ store: Store) {
         (self.store, watcher) = (store, Watcher(store))
@@ -46,7 +49,7 @@ import SwiftUI
                 guard let self else { return }
                 self.problem = problem
                 guard let made else { return }
-                if made.alarming { self.alarm(made) }
+                self.alarm(made)
                 self.load(follow: true)
             }
         }
@@ -71,14 +74,14 @@ import SwiftUI
         load(follow: true)
     }
 
-    private struct Loaded: @unchecked Sendable { var moments: [Checkpoint] = [], restored: [String: Bool] = [:], files = 0, info: Session.Info?, lines: [Line] = [], canUndo = false, report: Report?, selected = Set<String>() }
+    private struct Loaded: @unchecked Sendable { var moments: [Checkpoint] = [], restored: [String: Bool] = [:], files = 0, last: Checkpoint?, size: Int64 = 0, info: Session.Info?, lines: [Line] = [], canUndo = false, report: Report?, selected = Set<String>() }
 
     /// Runs file work off the main thread, then reloads. `follow`: jump to the newest moment if the newest was selected before.
     private func perform(_ label: String?, follow: Bool = false, _ work: @escaping @Sendable (History) throws -> Report?) {
         guard busy == nil else { next = { self.perform(label, follow: follow, work) }; return }
         if label != nil { error = nil }
         busy = label ?? ""
-        let store = store, wanted = selected, jump = follow && (selected.isEmpty || selected == Set([newest].compactMap { $0 }))
+        let store = store, wanted = selected, jump = follow && (selected.isEmpty || selected == Set([newestMoment].compactMap { $0 }))
         Task {
             let result: Result<Loaded, Error> = await Task.detached {
                 Result {
@@ -88,7 +91,8 @@ import SwiftUI
                         out.report = try work(history)
                         if let r = try history.recover() { out.report = r }
                         (out.moments, out.restored) = (history.moments(), history.restored())
-                        out.files = history.checkpoints().last?.files ?? 0
+                        (out.last, out.size) = (history.checkpoints().last, history.size())
+                        out.files = out.last?.files ?? 0
                         let newest = out.moments.first { !$0.byUndo } ?? out.moments.first
                         out.selected = jump ? Set([newest?.id].compactMap { $0 }) : wanted.intersection(out.moments.map(\.id))
                         let picked = out.moments.filter { out.selected.contains($0.id) }
@@ -112,6 +116,7 @@ import SwiftUI
                     if words(l.lines) != words(lines) { chosen = [] }
                     (info, lines) = (l.info, l.lines)
                 }
+                (newest, size) = (l.last, l.size); refreshLogin()
                 (moments, restored, files, canUndoRestore) = (l.moments, l.restored, l.files, l.canUndo)
                 if let r = l.report { report = r } else if label != nil { report = nil }
             }
@@ -131,8 +136,22 @@ import SwiftUI
     func chooseFolders() {
         let panel = NSOpenPanel()
         (panel.canChooseDirectories, panel.canChooseFiles, panel.allowsMultipleSelection) = (true, false, true)
-        panel.prompt = "Protect"; panel.message = "Choose the folders to protect. You can select several."
+        panel.prompt = "Protect"; panel.message = config.folders.isEmpty ? "Choose the folders to protect. You can select several." : "Select every folder to protect. This replaces the current choice: \(config.folders.map(lastName).joined(separator: ", "))."
         if panel.runModal() == .OK { protect(panel.urls.map(\.path)) }
+    }
+    static let isApp = Bundle.main.bundlePath.hasSuffix(".app")
+    func refreshLogin() { startsAtLogin = !Self.isApp || SMAppService.mainApp.status == .enabled }
+    func setLogin(_ on: Bool) {
+        guard Self.isApp else { return }
+        do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
+        catch { self.error = "Could not change the login setting: \(error.localizedDescription)" }
+        refreshLogin()
+    }
+    /// What the green shield would otherwise hide.
+    var gaps: String? {
+        guard let n = newest else { return nil }
+        let parts = [n.skipped.isEmpty ? nil : "\(n.skipped.count) could not be read", n.cloudOnly == 0 ? nil : "\(n.cloudOnly) only in iCloud"].compactMap { $0 }
+        return parts.isEmpty ? nil : "Not protected: " + parts.joined(separator: ", ")
     }
     func protectUsual() { protect(["Desktop", "Documents"].map { NSHomeDirectory() + "/" + $0 }) }
     func togglePause() {
@@ -175,6 +194,8 @@ private extension Text { func quiet() -> some View { foregroundStyle(.primary.op
 
 struct MainView: View {
     @ObservedObject var model: Model
+    @State private var atLogin = true
+    @State private var showGaps = false
 
     var body: some View {
         Group {
@@ -194,8 +215,9 @@ struct MainView: View {
             Text("An undo button for AI agents").font(.largeTitle.bold())
             Text("Agent Undo quietly remembers how your folders looked.\nIf an agent deletes or scrambles something, put it back in one click.")
                 .quiet().multilineTextAlignment(.center)
-            Button("Protect Desktop and Documents") { model.protectUsual() }.controlSize(.large).buttonStyle(.borderedProminent).padding(.top, 6)
-            Button("Choose Other Folders…") { model.chooseFolders() }
+            if Model.isApp { Toggle("Open at login, so that protection does not stop when you restart", isOn: $atLogin) }
+            Button("Protect Desktop and Documents") { model.setLogin(atLogin); model.protectUsual() }.controlSize(.large).buttonStyle(.borderedProminent).padding(.top, 6)
+            Button("Choose Other Folders…") { model.chooseFolders(); if !model.config.folders.isEmpty { model.setLogin(atLogin) } }
             Text("Everything stays on this Mac. It is not a backup: the history is on the same disk.\nDownloaded libraries (node_modules, .venv) are left out.").font(.caption).quiet().multilineTextAlignment(.center)
             if let e = model.error { Text(e).foregroundStyle(.red).multilineTextAlignment(.center) }
         }.padding(40).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -203,15 +225,31 @@ struct MainView: View {
 
     var header: some View {
         HStack {
-            Image(systemName: model.on && model.problem == nil ? "checkmark.shield.fill" : "shield.slash").font(.title2).foregroundStyle(model.on && model.problem == nil ? .green : .orange)
+            Image(systemName: !model.on || model.problem != nil ? "shield.slash" : model.gaps == nil ? "checkmark.shield.fill" : "exclamationmark.shield.fill").font(.title2).foregroundStyle(model.on && model.problem == nil && model.gaps == nil ? .green : .orange)
             VStack(alignment: .leading, spacing: 2) {
                 Text((model.on ? "Protecting " : "Paused: ") + model.config.folders.map(lastName).joined(separator: ", ")).font(.headline).lineLimit(1)
-                Text("\(model.files) files · a week of history, less if the disk runs low").font(.callout).quiet()
+                Text("\(model.files) files · up to a week of history, using about \(ByteCountFormatter.string(fromByteCount: model.size, countStyle: .file))").font(.callout).quiet()
+                    .help("Old versions of changed and deleted files, plus a little for every copy. The oldest go first when the disk runs low.")
+                if let gaps = model.gaps {
+                    Button(gaps + "…") { showGaps = true }.buttonStyle(.link).popover(isPresented: $showGaps) { gapList }
+                }
+                if !model.startsAtLogin { Button("Protection stops when you restart. Open at Login") { model.setLogin(true) }.buttonStyle(.link) }
             }
             Spacer()
             Button(model.config.paused ? "Resume" : "Pause") { model.togglePause() }
             Button("Change Folders…") { model.chooseFolders() }
         }.padding(14)
+    }
+
+    var gapList: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let n = model.newest, n.cloudOnly > 0 { Text("\(n.cloudOnly) files exist only in iCloud. Open or download them in Finder, and they are protected from the next change on.") }
+            if let n = model.newest, !n.skipped.isEmpty {
+                Text("macOS does not let Agent Undo read these:")
+                ForEach(n.skipped.prefix(12), id: \.self) { Text(pretty($0)).font(.caption).textSelection(.enabled) }
+                if n.skipped.count > 12 { Text("… and \(n.skipped.count - 12) more").font(.caption) }
+            }
+        }.frame(width: 360, alignment: .leading).padding(16)
     }
 
     @ViewBuilder var timeline: some View {
@@ -343,6 +381,16 @@ struct MainView: View {
     }
 }
 
+extension Checkpoint {
+    /// "from 14:02 to 14:05"; with seconds when that is the same minute.
+    var span: String {
+        let start = since ?? time, day = Calendar.current.isDate(start, inSameDayAs: time)
+        let show = { (d: Date, s: Date.FormatStyle.TimeStyle) in d.formatted(date: day ? .omitted : .abbreviated, time: s) }
+        let short = (show(start, .shortened), show(time, .shortened))
+        return short.0 == short.1 ? "from \(show(start, .standard)) to \(show(time, .standard))" : "from \(short.0) to \(short.1)"
+    }
+}
+
 /// "132 files were just deleted" (or overwritten) in the corner of the screen. A plain panel, so it needs no notification permission.
 struct AlarmView: View {
     let moment: Checkpoint, undo: () -> Void, show: () -> Void, close: () -> Void
@@ -351,12 +399,11 @@ struct AlarmView: View {
             HStack(spacing: 10) {
                 Image(systemName: moment.manyDeleted ? "trash.circle.fill" : "pencil.circle.fill").font(.system(size: 34)).foregroundStyle(.red)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(moment.manyDeleted ? "\(moment.deleted) files were just deleted" : "\(moment.edited ?? 0) files were just overwritten").font(.headline)
+                    Text(moment.manyDeleted ? "\(moment.lost ?? moment.deleted) files were just deleted" : "\(moment.rewritten ?? moment.edited ?? 0) files were just overwritten").font(.headline)
                     Text(moment.names.joined(separator: ", ")).font(.callout).quiet().lineLimit(1)
-                    if !moment.agents.isEmpty { Text(moment.agents.joined(separator: ", ") + " running").font(.callout).quiet().lineLimit(2) }
                 }
             }
-            Text("Restore reverses all of it: \(moment.summary). Later work is kept.").font(.callout).fixedSize(horizontal: false, vertical: true)
+            Text("Restore reverses everything that changed \(moment.span), including your own edits: \(moment.summary). Later work is kept.").font(.callout).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("It Was Me", action: close); Spacer()
                 Button("Show", action: show)
@@ -369,7 +416,7 @@ struct AlarmView: View {
 
 @MainActor private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, NSMenuItemValidation {
     let model: Model
-    var window: NSWindow!, panel: NSPanel?, status: NSStatusItem!
+    var window: NSWindow!, panel: NSPanel?, panelMoment: Checkpoint?, status: NSStatusItem!
     init(_ store: Store) { model = Model(store) }
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -447,20 +494,20 @@ struct AlarmView: View {
         if !model.moments.isEmpty { menu.addItem(.separator()) }
         add("Open Agent Undo…", #selector(open))
         if !model.config.folders.isEmpty { add(model.config.paused ? "Resume" : "Pause", #selector(pause)) }
-        if Bundle.main.bundlePath.hasSuffix(".app") { add("Open at Login", #selector(login), on: SMAppService.mainApp.status == .enabled) }
+        if Model.isApp { add("Open at Login", #selector(login), on: SMAppService.mainApp.status == .enabled) }
         menu.addItem(.separator())
         add("Quit (stops protecting)", #selector(quit))
     }
     @objc func showMoment(_ item: NSMenuItem) { if let id = item.representedObject as? String { model.selected = [id] }; open() }
     @objc func pause() { model.togglePause() }
     @objc func quit() { NSApp.terminate(nil) }
-    @objc func login() {
-        do { if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() } }
-        catch { model.error = "Could not change the login setting: \(error.localizedDescription)"; open() }
-    }
+    @objc func login() { model.refreshLogin(); model.setLogin(!model.startsAtLogin); if model.error != nil { open() } }
 
+    /// Called for every new moment.
     func alarm(_ m: Checkpoint) {
-        panel?.close()
+        // The moment in the panel may since have become part of this one.
+        guard m.alarming else { if m.since ?? m.time <= panelMoment?.time ?? .distantPast { panel?.close(); panel = nil }; return }
+        panel?.close(); panelMoment = m
         let close = { [weak self] in self?.panel?.close(); self?.panel = nil }
         let show = { [weak self] in close(); self?.model.selected = [m.id]; self?.open() }
         let view = NSHostingView(rootView: AlarmView(moment: m, undo: { [weak self] in show(); self?.undoWhenLoaded(m.id) }, show: show, close: { close() }))
@@ -508,6 +555,7 @@ struct AlarmView: View {
                 case "everything": model.restore()
                 case "undo": model.undoRestore()
                 case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+                case "gaps": model.newest?.cloudOnly = 3; model.newest?.skipped = ["/private.key"]; model.startsAtLogin = false
                 case "size": let p = arg.split(separator: "x").compactMap { Double($0) }; window.setContentSize(NSSize(width: p[0], height: p[1]))
                 case "return": if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36) { _ = window.performKeyEquivalent(with: e); window.sendEvent(e) }
                 case "menus":
