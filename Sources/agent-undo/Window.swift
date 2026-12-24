@@ -37,6 +37,8 @@ import SwiftUI
     var alarm: (Checkpoint) -> Void = { _ in }
     @Published var newest: Checkpoint?    // the last copy, with what could not be stored in it
     @Published var size: Int64 = 0
+    @Published var showFolders = false
+    @Published var changing = false       // the choice of folders is being saved
     @Published var startsAtLogin = true   // stays true where it cannot be changed (not started as an app)
     private var next: (() -> Void)?
     private var settling = false          // the selection is being set together with its lines
@@ -125,19 +127,42 @@ import SwiftUI
     }
     func load(follow: Bool = false) { perform(nil, follow: follow) { _ in nil } }
 
+    /// Protects exactly these folders. What changed until now is recorded first, so that it can still be restored.
     func protect(_ paths: [String]) {
-        do {
-            let history = try History(store)
-            try history.set(.init(folders: store.validated(paths)))
-            (selected, error, problem) = ([], nil, nil)
-            watch()
-        } catch { self.error = "\(error)" }
+        guard !changing else { return }
+        (changing, error) = (true, nil)
+        let store = store
+        Task {
+            let result: Result<Void, Error> = await Task.detached {
+                Result {
+                    let folders = try store.validated(paths), history = try History(store)
+                    guard folders != history.config.folders else { return }
+                    try store.locked(patience: 120) {  // a copy of a large folder may be under way
+                        _ = try? history.record()
+                        var c = history.config; c.folders = folders; try history.set(c)
+                    }
+                }
+            }.value
+            changing = false
+            switch result {
+            case .failure(let e): error = "\(e)"
+            case .success: problem = nil; watch()
+            }
+        }
+    }
+    func add(_ paths: [String]) { if !paths.isEmpty { protect(config.folders + paths) } }
+    func remove(_ path: String) { protect(config.folders.filter { $0 != path }) }
+    var folders: [String] { config.folders.sorted { lastName($0).localizedStandardCompare(lastName($1)) == .orderedAscending } }
+    /// Everyday folders that are not protected yet.
+    var suggestions: [String] {
+        ["Desktop", "Documents", "Downloads", "Pictures"].map { NSHomeDirectory() + "/" + $0 }.filter { p in lookup(p) != nil && !config.folders.contains { isInside(p, $0) } }
     }
     func chooseFolders() {
         let panel = NSOpenPanel()
         (panel.canChooseDirectories, panel.canChooseFiles, panel.allowsMultipleSelection) = (true, false, true)
-        panel.prompt = "Protect"; panel.message = config.folders.isEmpty ? "Choose the folders to protect. You can select several." : "Select every folder to protect. This replaces the current choice: \(config.folders.map(lastName).joined(separator: ", "))."
-        if panel.runModal() == .OK { protect(panel.urls.map(\.path)) }
+        panel.prompt = "Protect"; panel.message = "Choose a folder to protect. Folders that are already protected stay protected."
+        panel.directoryURL = URL(fileURLWithPath: NSHomeDirectory())
+        if panel.runModal() == .OK { add(panel.urls.map(\.path)) }
     }
     static let isApp = Bundle.main.bundlePath.hasSuffix(".app")
     func refreshLogin() { startsAtLogin = !Self.isApp || SMAppService.mainApp.status == .enabled }
@@ -153,7 +178,7 @@ import SwiftUI
         let parts = [n.skipped.isEmpty ? nil : "\(n.skipped.count) could not be read", n.cloudOnly == 0 ? nil : "\(n.cloudOnly) only in iCloud"].compactMap { $0 }
         return parts.isEmpty ? nil : "Not protected: " + parts.joined(separator: ", ")
     }
-    func protectUsual() { protect(["Desktop", "Documents"].map { NSHomeDirectory() + "/" + $0 }) }
+    func protectUsual() { add(["Desktop", "Documents"].map { NSHomeDirectory() + "/" + $0 }) }
     func togglePause() {
         do {
             let history = try History(store)
@@ -206,7 +231,10 @@ struct MainView: View {
                     HStack(spacing: 0) { timeline.frame(width: 250); Divider(); detail }
                 }
             }
-        }.frame(minWidth: 820, minHeight: 500).quickLookPreview($model.preview, in: model.previews)
+        }.frame(minWidth: 820, minHeight: 500)
+            .sheet(isPresented: $model.showFolders) { folderList }
+            .dropDestination(for: URL.self) { urls, _ in model.add(urls.map(\.path)); model.showFolders = true; return true }
+            .quickLookPreview($model.preview, in: model.previews)
     }
 
     var welcome: some View {
@@ -217,7 +245,7 @@ struct MainView: View {
                 .quiet().multilineTextAlignment(.center)
             if Model.isApp { Toggle("Open at login, so that protection does not stop when you restart", isOn: $atLogin) }
             Button("Protect Desktop and Documents") { model.setLogin(atLogin); model.protectUsual() }.controlSize(.large).buttonStyle(.borderedProminent).padding(.top, 6)
-            Button("Choose Other Folders…") { model.chooseFolders(); if !model.config.folders.isEmpty { model.setLogin(atLogin) } }
+            Button("Choose Other Folders…") { model.setLogin(atLogin); model.chooseFolders() }
             Text("Everything stays on this Mac. It is not a backup: the history is on the same disk.\nDownloaded libraries (node_modules, .venv) are left out.").font(.caption).quiet().multilineTextAlignment(.center)
             if let e = model.error { Text(e).foregroundStyle(.red).multilineTextAlignment(.center) }
         }.padding(40).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -227,7 +255,7 @@ struct MainView: View {
         HStack {
             Image(systemName: !model.on || model.problem != nil ? "shield.slash" : model.gaps == nil ? "checkmark.shield.fill" : "exclamationmark.shield.fill").font(.title2).foregroundStyle(model.on && model.problem == nil && model.gaps == nil ? .green : .orange)
             VStack(alignment: .leading, spacing: 2) {
-                Text((model.on ? "Protecting " : "Paused: ") + model.config.folders.map(lastName).joined(separator: ", ")).font(.headline).lineLimit(1)
+                Text((model.on ? "Protecting " : "Paused: ") + model.folders.map(lastName).joined(separator: ", ")).font(.headline).lineLimit(1)
                 Text("\(model.files) files · up to a week of history, using about \(ByteCountFormatter.string(fromByteCount: model.size, countStyle: .file))").font(.callout).quiet()
                     .help("Old versions of changed and deleted files, plus a little for every copy. The oldest go first when the disk runs low.")
                 if let gaps = model.gaps {
@@ -237,8 +265,44 @@ struct MainView: View {
             }
             Spacer()
             Button(model.config.paused ? "Resume" : "Pause") { model.togglePause() }
-            Button("Change Folders…") { model.chooseFolders() }
+            Button("Folders…") { model.error = nil; model.showFolders = true }
         }.padding(14)
+    }
+
+    var folderList: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Protected Folders").font(.title3.bold())
+            VStack(spacing: 0) {
+                ForEach(model.folders, id: \.self) { f in
+                    if f != model.folders.first { Divider() }
+                    HStack(spacing: 10) {
+                        Image(systemName: "folder.fill").foregroundStyle(.blue).font(.title3)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(lastName(f)).fontWeight(.medium)
+                            Text(pretty(f)).font(.caption).quiet().lineLimit(1).truncationMode(.middle)
+                        }
+                        Spacer()
+                        Button("Remove") { model.remove(f) }.disabled(model.changing || model.config.folders.count == 1)
+                            .help(model.config.folders.count == 1 ? "At least one folder is needed. To stop for a while, use Pause." : "Stop protecting this folder. The files stay where they are.")
+                            .accessibilityLabel("Stop protecting \(lastName(f))")
+                    }.padding(.horizontal, 12).padding(.vertical, 8)
+                }
+            }.background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+            HStack {
+                Button { model.chooseFolders() } label: { Label("Add Folder…", systemImage: "plus") }
+                if model.changing { ProgressView().controlSize(.small); Text("Saving…").quiet() }
+            }.disabled(model.changing)
+            if !model.suggestions.isEmpty {
+                HStack {
+                    Text("Often used:").quiet()
+                    ForEach(model.suggestions, id: \.self) { p in Button("+ " + lastName(p)) { model.add([p]) }.accessibilityLabel("Protect \(lastName(p))") }
+                }.controlSize(.small).disabled(model.changing)
+            }
+            if let e = model.error { Text(e).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            Text("You can also drag folders from Finder into this window. Removing a folder deletes nothing: its files stay, and past changes can still be restored while they are in the history.").font(.caption).quiet().fixedSize(horizontal: false, vertical: true)
+            HStack { Spacer(); Button("Done") { model.showFolders = false }.keyboardShortcut(.defaultAction) }
+        }.padding(20).frame(width: 520)
+            .dropDestination(for: URL.self) { urls, _ in model.add(urls.map(\.path)); return true }
     }
 
     var gapList: some View {
@@ -455,7 +519,7 @@ struct AlarmView: View {
         }
         _ = menu("Agent Undo", [
             item("About Agent Undo", #selector(NSApplication.orderFrontStandardAboutPanel(_:))), .separator(),
-            item("Change Folders…", #selector(changeFolders), mine: true), item("Pause", #selector(pause), mine: true), .separator(),
+            item("Protected Folders…", #selector(changeFolders), ",", mine: true), item("Pause", #selector(pause), mine: true), .separator(),
             item("Hide Agent Undo", #selector(NSApplication.hide(_:)), "h"), item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
             item("Show All", #selector(NSApplication.unhideAllApplications(_:))), .separator(),
             item("Quit Agent Undo", #selector(NSApplication.terminate(_:)), "q")])
@@ -476,7 +540,7 @@ struct AlarmView: View {
     }
     @objc func restore() { model.restore() }
     @objc func undoRestore() { model.undoRestore() }
-    @objc func changeFolders() { open(); model.chooseFolders() }
+    @objc func changeFolders() { open(); model.error = nil; if model.config.folders.isEmpty { model.chooseFolders() } else { model.showFolders = true } }
 
     @objc func open() { NSApp.setActivationPolicy(.regular); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
     func windowWillClose(_ n: Notification) { if n.object as? NSWindow === window { NSApp.setActivationPolicy(.accessory) } }  // keeps watching
@@ -484,7 +548,7 @@ struct AlarmView: View {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         func add(_ title: String, _ action: Selector?, on: Bool = false) { let i = menu.addItem(withTitle: title, action: action, keyEquivalent: ""); i.target = self; i.state = on ? .on : .off }
-        let names = model.config.folders.map(lastName).joined(separator: ", ")
+        let names = model.folders.map(lastName).joined(separator: ", ")
         add(model.problem != nil ? "Not protecting: open for details" : model.config.folders.isEmpty ? "Not set up yet" : model.config.paused ? "Paused" : "Protecting \(names)", nil)
         menu.addItem(.separator())
         for m in model.moments.prefix(5) {
@@ -493,6 +557,7 @@ struct AlarmView: View {
         }
         if !model.moments.isEmpty { menu.addItem(.separator()) }
         add("Open Agent Undo…", #selector(open))
+        if !model.config.folders.isEmpty { add("Protected Folders…", #selector(changeFolders)) }
         if !model.config.folders.isEmpty { add(model.config.paused ? "Resume" : "Pause", #selector(pause)) }
         if Model.isApp { add("Open at Login", #selector(login), on: SMAppService.mainApp.status == .enabled) }
         menu.addItem(.separator())
@@ -556,6 +621,11 @@ struct AlarmView: View {
                 case "undo": model.undoRestore()
                 case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
                 case "gaps": model.newest?.cloudOnly = 3; model.newest?.skipped = ["/private.key"]; model.startsAtLogin = false
+                case "folders": model.showFolders = arg != "off"; try? await Task.sleep(for: .seconds(0.6))
+                case "add": model.add([arg])
+                case "remove": model.remove(arg)
+                case "sheet": draw(window.attachedSheet, arg)
+                case "status": while model.changing { try? await Task.sleep(for: .seconds(0.05)) }; print(model.config.folders.map(lastName), model.error ?? "ok")
                 case "size": let p = arg.split(separator: "x").compactMap { Double($0) }; window.setContentSize(NSSize(width: p[0], height: p[1]))
                 case "return": if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36) { _ = window.performKeyEquivalent(with: e); window.sendEvent(e) }
                 case "menus":

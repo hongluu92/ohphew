@@ -442,6 +442,12 @@ class Upkeep(Watched):
         self.moment(lambda: self.cli("restore", "--at", "last", "--all")); self.same(before)
         self.assertEqual(self.moment(lambda: os.unlink(self.w + "/notes.txt"))["names"], ["notes.txt"])
 
+    def test_history_outlives_a_change_of_folders(self):
+        self.sample(); before = describe(self.w); other = self.tmp + "/other"; os.mkdir(other); p = self.watch(self.w); m = self.moment(lambda: shutil.rmtree(self.w + "/Invoices"))["id"]; self.end(p)
+        for folders in ((self.w, other), (other,)):
+            n = len(self.points()); p = self.watch(*folders); self.until(lambda: len(self.points()) > n, "a copy of the new choice"); self.end(p); self.assertEqual([x["id"] for x in self.history()], [m])
+        self.cli("restore", "--at", m, "--all"); self.same(before)
+
     def test_nothing_to_report(self):
         self.sample(); self.watch(self.w); p = self.write("temp"); os.unlink(p); Path(self.w, ".DS_Store").write_text("x"); time.sleep(3)
         self.assertEqual(len(self.points()), 1)

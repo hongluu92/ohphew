@@ -16,11 +16,11 @@ struct Store {
     private var reserve: String { root + "/reserve" }
 
     /// Only one change at a time, across the window and the command line.
-    func locked<T>(_ body: () throws -> T) throws -> T {
+    func locked<T>(patience seconds: Int = 3, _ body: () throws -> T) throws -> T {
         let fd = Darwin.open(root + "/lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw Failure(errno, root) }
         defer { close(fd) }
-        var tries = 60
+        var tries = seconds * 20
         while flock(fd, LOCK_EX | LOCK_NB) != 0, tries > 0 { usleep(50_000); tries -= 1 }
         guard tries > 0 else { throw Failure("Agent Undo is already busy in another window. Try again when it finishes.") }
         setOpen(true)
