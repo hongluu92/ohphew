@@ -18,17 +18,19 @@ struct Store {
         let fd = Darwin.open(root + "/lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw Failure(errno, root) }
         defer { close(fd) }
-        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw Failure("Agent Undo is already busy in another window. Try again when it finishes.") }
+        var tries = 60
+        while flock(fd, LOCK_EX | LOCK_NB) != 0, tries > 0 { usleep(50_000); tries -= 1 }
+        guard tries > 0 else { throw Failure("Agent Undo is already busy in another window. Try again when it finishes.") }
         return try body()
     }
 
     /// A little disk space kept aside so that a restore still works when the disk is full.
     func fillReserve() {
-        let size = 32 << 20
-        guard lookup(reserve) == nil, freeSpace(root) > Int64(size) * 8 else { return }
+        let size = 16 << 20
+        guard lookup(reserve) == nil, freeSpace(root) > Int64(size) * 3 else { return }
         FileManager.default.createFile(atPath: reserve, contents: Data(count: size))
     }
-    func releaseReserveIfLow() { if freeSpace(root) < 64 << 20 { unlink(reserve) } }
+    func releaseReserveIfLow() { if freeSpace(root) < 32 << 20 { unlink(reserve) } }
 
     func all() -> [Session] {
         let ids = (try? FileManager.default.contentsOfDirectory(atPath: sessions)) ?? []
@@ -127,7 +129,7 @@ final class Session {
         guard mkdir(base, 0o700) == 0 else { throw Failure(errno, base) }
         var skipped: [String] = []
         let entries = try info.folders.flatMap { try list($0) }
-        let need = Int64(entries.count) * 1024 + (name == "before" ? 100 << 20 : 0)
+        let need = Int64(entries.count) * 1024 + (name == "before" ? 32 << 20 : 0)
         guard freeSpace(base) > need else { throw Failure("Not enough free disk space: Agent Undo needs about \(need >> 20) MB to protect \(entries.count) items.") }
         for (i, folder) in info.folders.enumerated() where lookup(folder) != nil { try clone(folder, to: "\(base)/\(i)") { skipped.append($0) } }
         try Data(entries.map(\.line).joined(separator: "\0").utf8).write(to: URL(fileURLWithPath: base + "/list"))

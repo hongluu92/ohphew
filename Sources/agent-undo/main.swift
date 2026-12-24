@@ -41,7 +41,7 @@ func run(_ input: [String]) throws -> Int32 {
     if let bad = args.first(where: { $0.hasPrefix("--") }) { throw Failure("Unknown option \(bad)") }
     if ["help", "-h", "--help"].contains(command) { say(usage); return 0 }
     let store = try Store.open()
-    if command == "ui" { runWindow(store); return 0 }
+    if command == "ui" { MainActor.assumeIsolated { runWindow(store) }; return 0 }
 
     func finishInterrupted(_ s: Session) throws { if let r = try s.recover() { say("Finished a restore that was interrupted."); describe(r) } }
     return try store.locked {
@@ -97,6 +97,7 @@ func run(_ input: [String]) throws -> Int32 {
 
 setvbuf(stdout, nil, _IOLBF, 0)
 do { exit(try run(Array(CommandLine.arguments.dropFirst()))) } catch {
+    if let f = error as? Failure, f.code == ENOSPC || f.code == EDQUOT { say("The disk is full, so nothing was changed. Free some space and try again."); exit(1) }
     FileHandle.standardError.write(Data("agent-undo: \(error)\n".utf8))
     exit(1)
 }

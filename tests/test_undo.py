@@ -7,8 +7,18 @@ from tree import acls, describe, diff
 BIN = os.environ.get("AGENT_UNDO_BIN", str(Path(__file__).parent.parent / ".build/debug/agent-undo"))
 
 
+def enough_disk():
+    """These tests must never be what fills somebody's disk."""
+    s = os.statvfs(tempfile.gettempdir())
+    return s.f_bavail * s.f_frsize > 3 << 30
+
+
 class Case(unittest.TestCase):
     maxDiff = None
+
+    def run(self, result=None):
+        if not enough_disk(): raise SystemExit("Stopped: less than 3 GB free on this Mac.")
+        return super().run(result)
 
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="agent-undo-test-"))
@@ -148,9 +158,9 @@ class Changes(Case):
     def test_large_file(self):
         p = Path(self.w, "video.mov"); block = os.urandom(1 << 20)
         with p.open("wb") as f:
-            for i in range(200): f.write(i.to_bytes(4, "big") + block)
+            for i in range(64): f.write(i.to_bytes(4, "big") + block)
         def agent():
-            with p.open("r+b") as f: f.seek(150 << 20); f.write(b"damage")
+            with p.open("r+b") as f: f.seek(50 << 20); f.write(b"damage")
         self.round_trip(agent)
 
 
@@ -273,7 +283,7 @@ class Safety(Case):
         self.sample(); self.cli("start", self.w); Path(self.w, "notes.txt").write_text("agent")
         t = threading.Thread(target=lambda: self.cli("restore", "--all", AGENT_UNDO_PAUSE="0:staged")); t.start()
         while not os.path.exists(self.home + "/paused"): time.sleep(0.01)
-        self.assertIn("busy", self.cli("restore", "--all", code=1)); t.join()
+        self.assertIn("Restored 0", self.cli("restore", "--all")); t.join(); self.assertEqual(self.read("notes.txt"), "notes")
 
     def test_refusals(self):
         self.sample(); self.cli("start", self.tmp, code=1); self.cli("start", self.w + "/notes.txt", code=1); self.cli("start", self.w + "/missing", code=1); self.cli("start", code=1)
@@ -357,7 +367,7 @@ class DiskFull(Case):
     def setUp(self):
         self.outer = os.path.realpath(tempfile.mkdtemp(prefix="agent-undo-disk-")); self.addCleanup(shutil.rmtree, self.outer)
         img = self.outer + "/d.sparseimage"; self.tmp = self.outer + "/mnt"
-        subprocess.run(["hdiutil", "create", "-quiet", "-size", "400m", "-type", "SPARSE", "-fs", "APFS", "-volname", "AUFull", img], check=True)
+        subprocess.run(["hdiutil", "create", "-quiet", "-size", "100m", "-type", "SPARSE", "-fs", "APFS", "-volname", "AUFull", img], check=True)
         subprocess.run(["hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", self.tmp, img], check=True)
         self.addCleanup(subprocess.run, ["hdiutil", "detach", "-quiet", "-force", self.tmp])
         self.home, self.w = self.tmp + "/store", self.tmp + "/work"; os.mkdir(self.w)
@@ -370,30 +380,42 @@ class DiskFull(Case):
                     while f.write(b"j" * size): pass
             except OSError: pass
 
-    def test_restore_on_a_full_disk(self): self.full_disk(reserve=True)
-    def test_restore_on_a_full_disk_without_the_reserve(self): self.full_disk(reserve=False)
+    def free_up(self):
+        for p in Path(self.tmp).glob("junk*"):
+            for _ in range(50):  # on a completely full APFS disk even deleting can fail for a moment
+                try: p.unlink(); break
+                except OSError: os.sync(); time.sleep(0.2)
+        os.sync(); time.sleep(0.5)
 
-    def full_disk(self, reserve):
-        for i in range(2000): self.write(f"d{i % 20}/f{i}", os.urandom(3000))
+    def edited(self, n):
+        for i in range(n): self.write(f"d{i % 20}/f{i}", os.urandom(1500))
         before = describe(self.w); self.cli("start", self.w)
-        for i in range(0, 2000, 2): Path(self.w, f"d{i % 20}/f{i}").write_bytes(os.urandom(3000))
-        shutil.rmtree(self.w + "/d1"); self.cli("stop"); after = describe(self.w)
-        if not reserve: os.unlink(self.home + "/reserve")
-        self.fill()
-        out = self.cli("restore", "--all", code=None)
-        now = describe(self.w)
-        for p in set(before) | set(after): self.assertIn((now.get(p) or (0,) * 6)[5], [(before.get(p) or (0,) * 6)[5], (after.get(p) or (0,) * 6)[5]])
-        print("\n  full disk, reserve:", reserve, out.strip().splitlines()[0], "| identical:", not diff(before, now))
-        if diff(before, now):
-            self.assertIn("full", out); os.unlink(f"{self.tmp}/junk{1 << 20}")
-            self.cli("restore", "--all"); self.same(before)
+        for i in range(0, n, 2): Path(self.w, f"d{i % 20}/f{i}").write_bytes(os.urandom(1500))
+        shutil.rmtree(self.w + "/d1"); self.cli("stop"); return before, describe(self.w)
+
+    def test_restore_on_a_full_disk(self):
+        before, _ = self.edited(2000); self.fill(); self.cli("restore", "--all"); self.same(before)
+
+    def test_disk_too_full_or_filling_up_half_way(self):
+        """Every file must be either the old or the agent's version, and finishing later must work."""
+        before, after = self.edited(4000); seen = set()
+        content = lambda t, p: (t.get(p) or (0,) * 6)[5]
+        for room in (0, 800, 1200, 1600, 2000):
+            Path(self.home, "reserve").unlink(missing_ok=True)
+            Path(self.tmp, "room").write_bytes(b"r" * (room << 10)); self.fill(); os.unlink(self.tmp + "/room"); os.sync(); time.sleep(1)
+            out = self.cli("restore", "--all", code=None); now = describe(self.w)
+            for p in set(before) | set(after): self.assertIn(content(now, p), (content(before, p), content(after, p)))
+            seen.add("half" if "disk is full. " in out else "nothing" if "nothing was changed" in out else "all")
+            self.free_up(); self.cli("restore", "--all"); self.same(before, msg=f"room {room}")
+            while diff(after, describe(self.w)): self.cli("undo-restore")
+        print("\n  full disk outcomes:", seen); self.assertIn("half", seen)
 
     def test_start_and_stop_without_room(self):
         self.sample(); before = describe(self.w); self.fill()
         self.assertIn("Not enough free disk space", self.cli("start", self.w, code=1)); self.same(before)
-        os.unlink(f"{self.tmp}/junk{1 << 20}"); self.cli("start", self.w); Path(self.w, "notes.txt").write_text("agent"); self.fill()
+        self.free_up(); self.cli("start", self.w); Path(self.w, "notes.txt").write_text("agent"); self.fill()
         self.cli("restore", "--all", code=None)
-        os.unlink(f"{self.tmp}/junk{1 << 20}"); self.cli("restore", "--all"); self.same(before)
+        self.free_up(); self.cli("restore", "--all"); self.same(before)
 
 
 if __name__ == "__main__": unittest.main()
