@@ -89,7 +89,11 @@ final class Watcher: @unchecked Sendable {
             let made = try store.locked {
                 _ = try history.recover()
                 let made = try history.record(agents: agents.union(runningAgents()).sorted(), since: begun, joining: joining?.id)
-                if now.timeIntervalSince(lastPrune) > 600 { try history.prune(); lastPrune = now }
+                if now.timeIntervalSince(lastPrune) > 600 {
+                    lastPrune = now
+                    // Old copies that cannot be deleted are no reason to hold back an alarm or to stop protecting.
+                    do { try history.prune() } catch { NSLog("Agent Undo could not delete old copies: %@", "\(error)") }
+                }
                 return made
             }
             let end = Date(), cost = end.timeIntervalSince(now)

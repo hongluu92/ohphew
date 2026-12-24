@@ -503,6 +503,21 @@ class Upkeep(Watched):
         self.assertEqual([m["summary"] for m in self.history()], ["1 new", "30 deleted"])
         self.cli("restore", "--at", self.history()[1]["id"], "--all"); self.assertEqual(len(os.listdir(self.w + "/r")), 30)
 
+    def test_folders_macos_protects_from_deletion_are_thinned_too(self):
+        """Desktop and Documents carry "everyone deny delete", and so do their copies. That must stop neither the cleaning nor an alarm."""
+        for i in range(30): self.write(f"r/{i}")
+        self.sample()
+        for d in ("", "/Invoices"): subprocess.run(["chmod", "+a", "everyone deny delete", self.w + d], check=True)
+        p = self.watch(self.w)
+        for n in ("one", "two", "three"): self.moment(lambda: self.write(n))
+        self.end(p); q = time.time() % 900 / 3600; self.age([3 + q - 0.02, 3 + q - 0.05, 3 + q - 0.08, 1.5])
+        before = describe(self.w); left = self.points()[0]
+        with self.storage(): (left / "about.json").unlink()  # what version 0.3.0 left behind when it failed here
+        shutil.rmtree(self.w + "/r"); p = self.watch()
+        self.until(lambda: any("30 deleted" in l and "to undo" in l for l in p.lines), "the alarm"); self.until(lambda: len(self.points()) == 3, "thinning")
+        self.assertNotIn(left, self.points()); self.assertEqual([l for l in p.lines if "Problem" in l], [])
+        self.cli("restore", "--at", "last", "--all"); self.same(before)
+
     def test_low_disk_drops_old_history_but_never_the_last_hour(self):
         self.sample(); p = self.watch(self.w); self.moment(lambda: self.write("a")); self.moment(lambda: self.write("b")); before = describe(self.w)
         self.moment(lambda: shutil.rmtree(self.w + "/Invoices")); self.end(p); self.age([5, 3, 0.5, 0])

@@ -235,13 +235,27 @@ func moveItem(_ a: String, _ b: String, swap: Bool = false) throws {
     if !ok { throw Failure(code, code == EEXIST ? b : a) }
 }
 
-/// Deletes one of the app's own stored copies, including locked or read-only files in it.
+/// Deletes one of the app's own stored copies, including locked or read-only files in it, and folders with an access list
+/// that forbids it: macOS puts "everyone deny delete" on Desktop and Documents, and a copy has it too.
 func destroyStored(_ path: String) throws {
-    for e in try list(path, complete: true) {
-        if e.flags & 0xFFFF != 0 { lchflags(e.path, 0) }
-        if e.isDir { chmod(e.path, 0o700) }
+    guard lookup(path) != nil else { return }
+    let arg = strdup(path); defer { free(arg) }
+    var argv: [UnsafeMutablePointer<CChar>?] = [arg, nil]
+    guard let walk = fts_open(&argv, FTS_PHYSICAL | FTS_NOCHDIR, nil) else { throw Failure(errno, path) }
+    // A folder is seen before it is opened, so it can still be made readable in time.
+    while let e = fts_read(walk) {
+        guard Int32(e.pointee.fts_info) != FTS_DP, let item = e.pointee.fts_path, let st = e.pointee.fts_statp?.pointee else { continue }
+        let name = String(cString: item)
+        if st.st_flags & 0xFFFF != 0 { lchflags(item, 0) }
+        if let acl = liftAccessList(name) { acl_free(UnsafeMutableRawPointer(acl)) }
+        if Int32(e.pointee.fts_info) == FTS_D { chmod(item, 0o700) }
     }
-    if lookup(path) != nil { try FileManager.default.removeItem(atPath: path) }
+    fts_close(walk)
+    do { try FileManager.default.removeItem(atPath: path) } catch {
+        guard lookup(path) != nil else { return }
+        let code = ((error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError)?.code
+        throw Failure(Int32(code ?? Int(EIO)), path)
+    }
 }
 
 func freeSpace(_ path: String) -> Int64 {

@@ -176,6 +176,8 @@ final class History {
     func prune(now: Date = Date()) throws {
         let floor = Int64(ProcessInfo.processInfo.environment["AGENT_UNDO_MIN_FREE"] ?? "") ?? 3 << 30
         let busy = Set(sessions().filter { s in Transaction.all(s).contains { $0.report == nil } }.flatMap { [$0.info.before!, $0.info.after!].map(lastName) })
+        // Left over when deleting one was interrupted.
+        for n in names(store.checkpoints) where !n.hasSuffix(".part") && !busy.contains(n) && lookup(path(n) + "/about.json") == nil { try destroyStored(path(n)) }
         var all = checkpoints(), kept: [Int]?
         for (c, next) in zip(all, all.dropFirst()).reversed() where !busy.contains(c.id) {
             let age = now.timeIntervalSince(next.time), step = age > 86400 ? 3600 : 900
