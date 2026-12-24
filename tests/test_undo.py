@@ -4,7 +4,7 @@ import contextlib, fcntl, json, os, random, shutil, signal, subprocess, tempfile
 from pathlib import Path
 from tree import acls, describe, diff
 
-BIN = os.environ.get("AGENT_UNDO_BIN", str(Path(__file__).parent.parent / ".build/debug/agent-undo"))
+BIN = os.environ.get("OHPHEW_BIN", str(Path(__file__).parent.parent / ".build/debug/ohphew"))
 
 
 def enough_disk():
@@ -21,7 +21,7 @@ class Case(unittest.TestCase):
         return super().run(result)
 
     def setUp(self):
-        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="agent-undo-test-"))
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="ohphew-test-"))
         self.addCleanup(self.clean)
         self.home, self.w = self.tmp + "/store", self.tmp + "/work"
         os.mkdir(self.w)
@@ -34,7 +34,7 @@ class Case(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def cli(self, *args, code=0, **env):
-        r = subprocess.run([BIN, *args], capture_output=True, text=True, env={**os.environ, "AGENT_UNDO_HOME": self.home, **env})
+        r = subprocess.run([BIN, *args], capture_output=True, text=True, env={**os.environ, "OHPHEW_HOME": self.home, **env})
         if code is not None: self.assertEqual(r.returncode, code, f"{args}\n{r.stdout}{r.stderr}")
         return r.stdout + r.stderr
 
@@ -274,7 +274,7 @@ class Safety(Case):
     def test_file_changed_during_restore(self):
         """Pause between the check and the swap, edit the file, and make sure that edit wins."""
         self.sample(); self.cli("start", self.w); Path(self.w, "notes.txt").write_text("agent"); self.cli("stop")
-        t = threading.Thread(target=lambda: self.cli("restore", "--all", code=2, AGENT_UNDO_PAUSE="0:staged")); t.start()
+        t = threading.Thread(target=lambda: self.cli("restore", "--all", code=2, OHPHEW_PAUSE="0:staged")); t.start()
         while not os.path.exists(self.home + "/paused"): time.sleep(0.01)
         Path(self.w, "notes.txt").write_text("typed while restoring"); t.join()
         self.assertEqual(self.read("notes.txt"), "typed while restoring")
@@ -294,7 +294,7 @@ class Safety(Case):
 
     def test_two_at_once(self):
         self.sample(); self.cli("start", self.w); Path(self.w, "notes.txt").write_text("agent")
-        t = threading.Thread(target=lambda: self.cli("restore", "--all", AGENT_UNDO_PAUSE="0:staged")); t.start()
+        t = threading.Thread(target=lambda: self.cli("restore", "--all", OHPHEW_PAUSE="0:staged")); t.start()
         while not os.path.exists(self.home + "/paused"): time.sleep(0.01)
         self.assertIn("Restored 0", self.cli("restore", "--all")); t.join(); self.assertEqual(self.read("notes.txt"), "notes")
 
@@ -323,9 +323,9 @@ class Killed(Case):
             for moment in ("staged", "applied"):
                 with self.subTest(step=i, moment=moment):
                     self.clean(); os.makedirs(self.w); before, after = self.scene()
-                    self.cli("restore", "--all", code=-signal.SIGKILL, AGENT_UNDO_KILL=f"{i}:{moment}")
+                    self.cli("restore", "--all", code=-signal.SIGKILL, OHPHEW_KILL=f"{i}:{moment}")
                     self.assertIn("interrupted", self.cli("changes")); self.same(before)
-                    self.cli("undo-restore", code=-signal.SIGKILL, AGENT_UNDO_KILL=f"{i}:{moment}")
+                    self.cli("undo-restore", code=-signal.SIGKILL, OHPHEW_KILL=f"{i}:{moment}")
                     self.cli("changes"); self.same(after)
 
     def test_killed_at_random_times(self):
@@ -335,7 +335,7 @@ class Killed(Case):
         for i in range(0, 1500, 2): Path(self.w, f"d{i % 30}/f{i}").write_text("agent")
         self.cli("stop"); after = describe(self.w)
         for _ in range(6):
-            p = subprocess.Popen([BIN, "restore", "--all"], env={**os.environ, "AGENT_UNDO_HOME": self.home}, stdout=subprocess.DEVNULL)
+            p = subprocess.Popen([BIN, "restore", "--all"], env={**os.environ, "OHPHEW_HOME": self.home}, stdout=subprocess.DEVNULL)
             time.sleep(rnd.uniform(0.05, 0.5)); p.kill(); hits += p.wait() == -9
             self.cli("restore", "--all"); self.same(before); self.cli("undo-restore")
             if diff(after, describe(self.w)):  # the kill fell between two restores: one more undo is due
@@ -380,7 +380,7 @@ class Watched(Case):
     """The background history: nobody presses start."""
     def watch(self, *folders, ok=True, **env):
         p = subprocess.Popen([BIN, "watch", *folders], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                             env={**os.environ, "AGENT_UNDO_HOME": self.home, "AGENT_UNDO_QUIET": "0.6", **env})
+                             env={**os.environ, "OHPHEW_HOME": self.home, "OHPHEW_QUIET": "0.6", **env})
         self.addCleanup(self.end, p); p.lines = []
         threading.Thread(target=lambda: p.lines.extend(iter(p.stdout.readline, "")), daemon=True).start()
         if ok: self.until(lambda: self.points(), "first checkpoint")
@@ -463,14 +463,14 @@ class Upkeep(Watched):
 
     def test_killed_while_recording(self):
         self.sample(); before = describe(self.w); p = self.watch(self.w); self.end(p); shutil.rmtree(self.w + "/Invoices")
-        p = self.watch(ok=False, AGENT_UNDO_KILL="record"); self.assertEqual(p.wait(), -signal.SIGKILL)
+        p = self.watch(ok=False, OHPHEW_KILL="record"); self.assertEqual(p.wait(), -signal.SIGKILL)
         parts = lambda: self.points(parts=True); self.assertEqual((len(parts()), self.history()), (1, []))
         self.watch(); self.until(self.history, "a moment"); self.assertEqual(parts(), [])
         self.cli("restore", "--at", "last", "--all"); self.same(before)
 
     def test_watcher_finishes_a_killed_restore(self):
         self.sample(); before = describe(self.w); self.watch(self.w); self.moment(lambda: [shutil.rmtree(self.w + "/Invoices"), os.unlink(self.w + "/notes.txt")])
-        self.cli("restore", "--at", "last", "--all", code=-signal.SIGKILL, AGENT_UNDO_KILL="0:applied")
+        self.cli("restore", "--at", "last", "--all", code=-signal.SIGKILL, OHPHEW_KILL="0:applied")
         self.until(lambda: os.path.exists(self.w + "/notes.txt") and os.path.exists(self.w + "/Invoices"), "the rest of the restore"); time.sleep(0.5); self.same(before)
 
     def test_agent_hint(self):
@@ -531,12 +531,12 @@ class Upkeep(Watched):
     def test_low_disk_drops_old_history_but_never_the_last_hour(self):
         self.sample(); p = self.watch(self.w); self.moment(lambda: self.write("a")); self.moment(lambda: self.write("b")); before = describe(self.w)
         self.moment(lambda: shutil.rmtree(self.w + "/Invoices")); self.end(p); self.age([5, 3, 0.5, 0])
-        self.watch(AGENT_UNDO_MIN_FREE=str(1 << 60)); self.until(lambda: len(self.points()) == 3, "dropping"); time.sleep(1); self.assertEqual(len(self.points()), 3)
+        self.watch(OHPHEW_MIN_FREE=str(1 << 60)); self.until(lambda: len(self.points()) == 3, "dropping"); time.sleep(1); self.assertEqual(len(self.points()), 3)
         self.cli("restore", "--at", "last", "--all"); self.same(before)
 
     def test_accident_after_a_long_quiet_time(self):
         """The copy from before the accident is old, but it is the only one that still has the files."""
-        for hours, env in ((24 * 30, {}), (5, {"AGENT_UNDO_MIN_FREE": str(1 << 60)})):
+        for hours, env in ((24 * 30, {}), (5, {"OHPHEW_MIN_FREE": str(1 << 60)})):
             with self.subTest(hours=hours):
                 self.home, self.w = f"{self.tmp}/store{hours}", f"{self.tmp}/work{hours}"; self.sample()
                 before = describe(self.w); p = self.watch(self.w); self.end(p); self.age([hours])
@@ -637,17 +637,17 @@ class Alarm(Watched):
         for i in range(60): self.write(f"r/{i}.txt", f"report {i}"); self.write(f"q/{i}.txt", f"note {i}")
         for what, act in (("deleted", lambda: [os.unlink(f"{self.w}/r/{i}.txt") for i in range(60)]), ("edited", lambda: [Path(f"{self.w}/q/{i}.txt").write_text("garbage") for i in range(60)])):
             with self.subTest(what):
-                p = self.watch(self.w, AGENT_UNDO_QUIET="30"); self.busy(); time.sleep(3); act(); start = time.time()
+                p = self.watch(self.w, OHPHEW_QUIET="30"); self.busy(); time.sleep(3); act(); start = time.time()
                 self.until(lambda: self.alarms(p), "the alarm", 10); self.assertLess(time.time() - start, 8); self.assertRegex(self.alarms(p)[0], f"6[01] {what}"); self.end(p)
 
     def test_folder_moved_away_while_busy(self):
         for i in range(30): self.write(f"r/{i}.txt", f"report {i}")
-        p = self.watch(self.w, AGENT_UNDO_QUIET="30"); self.busy(); time.sleep(1); os.rename(self.w + "/r", self.tmp + "/trash")
+        p = self.watch(self.w, OHPHEW_QUIET="30"); self.busy(); time.sleep(1); os.rename(self.w + "/r", self.tmp + "/trash")
         self.until(lambda: self.alarms(p), "the alarm", 10)
 
     def test_slow_deletion_ends_up_as_one_moment(self):
         for i in range(80): self.write(f"r/{i}.txt", f"report {i}")
-        before = describe(self.w); p = self.watch(self.w, AGENT_UNDO_QUIET="30"); time.sleep(0.5)
+        before = describe(self.w); p = self.watch(self.w, OHPHEW_QUIET="30"); time.sleep(0.5)
         for i in range(80): os.unlink(f"{self.w}/r/{i}.txt"); time.sleep(0.3)
         self.until(lambda: any("80 deleted" in l for l in p.lines), "everything together", 15); self.assertGreater(len(self.alarms(p)), 1)
         self.assertEqual([m["deleted"] for m in self.history()], [80]); self.cli("restore", "--at", "last", "--all"); self.same(before)
@@ -678,7 +678,7 @@ class Alarm(Watched):
 class DiskFull(Case):
     """Uses a small disk image of its own, never the real disk."""
     def setUp(self):
-        self.outer = os.path.realpath(tempfile.mkdtemp(prefix="agent-undo-disk-")); self.addCleanup(shutil.rmtree, self.outer)
+        self.outer = os.path.realpath(tempfile.mkdtemp(prefix="ohphew-disk-")); self.addCleanup(shutil.rmtree, self.outer)
         img = self.outer + "/d.sparseimage"; self.tmp = self.outer + "/mnt"
         subprocess.run(["hdiutil", "create", "-quiet", "-size", "100m", "-type", "SPARSE", "-fs", "APFS", "-volname", "AUFull", img], check=True)
         subprocess.run(["hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", self.tmp, img], check=True)

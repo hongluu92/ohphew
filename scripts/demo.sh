@@ -5,13 +5,13 @@
 # scripts/demo.sh clean    remove the demo
 set -e
 cd "$(dirname "$0")/.."
-D=/private/tmp/agent-undo-demo; F="$D/Family Files"; export AGENT_UNDO_HOME="$D/storage"
+D=/private/tmp/ohphew-demo; F="$D/Family Files"; export OHPHEW_HOME="$D/storage"
 # The app closes its storage while it is not using it, so open the demo's own before deleting it.
 remove() { chmod u+rwx "$D"/storage/*.noindex 2>/dev/null || true; rm -rf "$D"; }
 case "$1" in
 wipe)
   cd "$F"; rm -rf Photos "Hoá đơn 2025"; echo "TODO" > "Wedding speech.txt"; mv Recipes Misc; echo "Cleaned up!" > SUMMARY.md; echo "The agent has 'cleaned up' $F";;
-clean) pkill -f "Agent Undo.app/Contents/MacOS/agent-undo ui" || true; remove;;
+clean) pkill -f "OhPhew.app/Contents/MacOS/ohphew ui" || true; remove;;
 *)
   remove; mkdir -p "$F/Photos/2024 Đà Lạt" "$F/Photos/2025 Beach" "$F/Hoá đơn 2025" "$F/Recipes" "$F/Old backup"
   cd "$F"; for i in $(seq 1 60); do head -c 20000 /dev/urandom > "Photos/2024 Đà Lạt/IMG_$i.jpg"; head -c 20000 /dev/urandom > "Photos/2025 Beach/IMG_$i.jpg"; done
@@ -20,8 +20,8 @@ clean) pkill -f "Agent Undo.app/Contents/MacOS/agent-undo ui" || true; remove;;
   echo "Dear all, thank you for coming tonight. I have known these two for ten years..." > "Wedding speech.txt"
   cp "Wedding speech.txt" "Wedding speech copy.txt"; cp "Wedding speech.txt" "Old backup/Wedding speech (1).txt"; cp "Hoá đơn 2025/Tháng 1.txt" "Old backup/"; echo "tmp" > "Old backup/untitled.tmp"
   cd - > /dev/null; [ "$1" = files ] && exit
-  scripts/make-app.sh; AGENT_UNDO_QUIET=3 "dist/Agent Undo.app/Contents/MacOS/agent-undo" watch "$F" > "$D/setup.log" & P=$!
+  scripts/make-app.sh; OHPHEW_QUIET=3 "dist/OhPhew.app/Contents/MacOS/ohphew" watch "$F" > "$D/setup.log" & P=$!
   until grep -q Protected "$D/setup.log" 2>/dev/null; do sleep 0.2; done; kill $P
-  AGENT_UNDO_QUIET=3 "dist/Agent Undo.app/Contents/MacOS/agent-undo" ui > /dev/null 2>&1 &
+  OHPHEW_QUIET=3 "dist/OhPhew.app/Contents/MacOS/ohphew" ui > /dev/null 2>&1 &
   echo "Ready. Now run: scripts/demo.sh wipe";;
 esac

@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "agent-undo",
+    name: "ohphew",
     platforms: [.macOS(.v13)],
-    targets: [.executableTarget(name: "agent-undo", swiftSettings: [.define("TESTHOOKS", .when(configuration: .debug))])]
+    targets: [.executableTarget(name: "ohphew", swiftSettings: [.define("TESTHOOKS", .when(configuration: .debug))])]
 )

@@ -1,4 +1,4 @@
-# Agent Undo
+# OhPhew
 
 **An undo button for when an AI agent changes files on your Mac.**
 
@@ -23,7 +23,7 @@ Needs macOS 13 or later and Apple's command line tools (`xcode-select --install`
 ## Use it
 
 ```sh
-scripts/make-app.sh      # builds "dist/Agent Undo.app": open it and choose folders
+scripts/make-app.sh      # builds "dist/OhPhew.app": open it and choose folders
 ```
 
 The app keeps watch from the menu bar. It remembers a week of changes, warns when many files are deleted or overwritten at once, shows the old version of a file, and restores one moment without touching later work.
@@ -32,10 +32,10 @@ The same from the command line:
 
 ```sh
 swift build -c release
-.build/release/agent-undo watch ~/Projects            # keep a history; Ctrl-C stops
-.build/release/agent-undo history                     # the moments when something changed
-.build/release/agent-undo restore --at last --all     # or: --at ID PATH...
-.build/release/agent-undo undo-restore --at last
+.build/release/ohphew watch ~/Projects            # keep a history; Ctrl-C stops
+.build/release/ohphew history                     # the moments when something changed
+.build/release/ohphew restore --at last --all     # or: --at ID PATH...
+.build/release/ohphew undo-restore --at last
 ```
 
 It looks at the files, not at the agent, so it should work with any of them, including desktop agents that click around. So far it has been tried with Claude Code.
@@ -49,14 +49,14 @@ It looks at the files, not at the agent, so it should work with any of them, inc
 - **Restore** swaps items back one atomic rename at a time. Nothing is deleted: what a restore displaces is kept, so the restore can be undone too. If it is interrupted, the next command finishes it.
 - **Newer work wins.** A file that changed after the agent finished is left alone and reported, unless you ask to replace it (your version is saved first).
 
-No admin password, no account, no network access, no dependencies. Copies live in `~/Library/Application Support/AgentUndo`; `agent-undo forget ID` deletes them.
+No admin password, no account, no network access, no dependencies. Copies live in `~/Library/Application Support/OhPhew`; `ohphew forget ID` deletes them.
 
 ## What it cannot do
 
 - **It cannot tell who made a change.** Edits you or another app make while a session runs are listed together with the agent's. macOS reveals that only to approved security software.
 - **It cannot undo anything outside your chosen folders** or outside this Mac: sent email, payments, posts, databases, other apps' cloud data. Restoring a file in a synced folder syncs the restored version.
 - Only what existed at the last clone is protected. A file that was made and deleted again within seconds may be missed.
-- It is not a backup. The copies are on the same disk. They are closed (no permissions) whenever Agent Undo is not using them, so an accidental `rm -rf` of your home folder leaves them behind, but a program running as you could still open and delete them on purpose, or hit the moment they are in use.
+- It is not a backup. The copies are on the same disk. They are closed (no permissions) whenever OhPhew is not using them, so an accidental `rm -rf` of your home folder leaves them behind, but a program running as you could still open and delete them on purpose, or hit the moment they are in use.
 - Downloaded libraries (`node_modules`, and `.venv` or `venv` made by Python) are not protected: install them again. Build folders are protected like everything else.
 - The folders must be on the same disk as the storage. Your whole home folder cannot be chosen, only folders inside it.
 - Space used by deleted files is freed only when their moment leaves the history, or when you `forget` a session you started by hand.
@@ -71,9 +71,9 @@ No admin password, no account, no network access, no dependencies. Copies live i
 
 | Folder | What is in it |
 |---|---|
-| `Sources/agent-undo/Core` | Copies, history, comparing, restoring and watching. No interface. |
-| `Sources/agent-undo/App` | The menu bar app |
-| `Sources/agent-undo/CLI` | The command line, and the start of the program |
+| `Sources/ohphew/Core` | Copies, history, comparing, restoring and watching. No interface. |
+| `Sources/ohphew/App` | The menu bar app |
+| `Sources/ohphew/CLI` | The command line, and the start of the program |
 | `Resources` | Icon and `Info.plist` |
 | `scripts` | Build the app, draw the icon, run the demo |
 | `tests`, `bench` | Tests and measurements |

@@ -196,8 +196,8 @@ final class Transaction {
     private func hook(_ step: Int, _ moment: String) {
         #if TESTHOOKS
         let env = ProcessInfo.processInfo.environment
-        if env["AGENT_UNDO_KILL"] == "\(step):\(moment)" { kill(getpid(), SIGKILL) }
-        if env["AGENT_UNDO_PAUSE"] == "\(step):\(moment)" { FileManager.default.createFile(atPath: env["AGENT_UNDO_HOME"]! + "/paused", contents: nil); sleep(1) }
+        if env["OHPHEW_KILL"] == "\(step):\(moment)" { kill(getpid(), SIGKILL) }
+        if env["OHPHEW_PAUSE"] == "\(step):\(moment)" { FileManager.default.createFile(atPath: env["OHPHEW_HOME"]! + "/paused", contents: nil); sleep(1) }
         #endif
     }
 }

@@ -14,11 +14,11 @@ import SwiftUI
         buildMenus()
 
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        status.button?.image = NSImage(systemSymbolName: "arrow.uturn.backward.circle", accessibilityDescription: "Agent Undo")
+        status.button?.image = NSImage(systemSymbolName: "arrow.uturn.backward.circle", accessibilityDescription: "OhPhew")
         status.menu = NSMenu(); status.menu!.delegate = self
 
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 580), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-        window.title = "Agent Undo"; window.isReleasedWhenClosed = false; window.delegate = self
+        window.title = "OhPhew"; window.isReleasedWhenClosed = false; window.delegate = self
         window.contentMinSize = NSSize(width: 820, height: 500); window.toolbarStyle = .unified
         NSWindow.allowsAutomaticWindowTabbing = false
         refresh(); window.center()
@@ -59,7 +59,7 @@ import SwiftUI
             window.toolbar = bar
             window.setFrame(NSRect(origin: window.frame.origin, size: size), display: true)
         }
-        guard !empty else { window.title = "Agent Undo"; window.subtitle = ""; return }
+        guard !empty else { window.title = "OhPhew"; window.subtitle = ""; return }
         let title = (model.config.paused ? "Paused: " : "Protecting ") + model.folders.map(lastName).joined(separator: ", ")
         let subtitle = "\(model.files.formatted()) files · history uses about \(ByteCountFormatter.string(fromByteCount: model.size, countStyle: .file))"
         if window.title != title { window.title = title }
@@ -113,16 +113,16 @@ import SwiftUI
             i.keyEquivalentModifierMask = modifiers; if mine { i.target = self }
             return i
         }
-        _ = menu("Agent Undo", [
-            item("About Agent Undo", #selector(NSApplication.orderFrontStandardAboutPanel(_:))), .separator(),
+        _ = menu("OhPhew", [
+            item("About OhPhew", #selector(NSApplication.orderFrontStandardAboutPanel(_:))), .separator(),
             item("Protected Folders…", #selector(changeFolders), ",", mine: true), item("Pause", #selector(pause), mine: true), .separator(),
-            item("Hide Agent Undo", #selector(NSApplication.hide(_:)), "h"), item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
+            item("Hide OhPhew", #selector(NSApplication.hide(_:)), "h"), item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
             item("Show All", #selector(NSApplication.unhideAllApplications(_:))), .separator(),
-            item("Quit Agent Undo", #selector(NSApplication.terminate(_:)), "q")])
+            item("Quit OhPhew", #selector(NSApplication.terminate(_:)), "q")])
         _ = menu("File", [item("Restore All", #selector(restore), mine: true), .separator(), item("Close Window", #selector(NSWindow.performClose(_:)), "w")])
         _ = menu("Edit", [item("Undo Restore", #selector(undoRestore), "z", mine: true)])
         _ = menu("View", [item("Show Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control])])
-        NSApp.windowsMenu = menu("Window", [item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), item("Zoom", #selector(NSWindow.performZoom(_:))), .separator(), item("Show Agent Undo", #selector(open), "0", mine: true)])
+        NSApp.windowsMenu = menu("Window", [item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), item("Zoom", #selector(NSWindow.performZoom(_:))), .separator(), item("Show OhPhew", #selector(open), "0", mine: true)])
         NSApp.mainMenu = bar
     }
     func validateMenuItem(_ i: NSMenuItem) -> Bool {
@@ -153,7 +153,7 @@ import SwiftUI
             i.target = self; i.representedObject = m.id
         }
         if !model.moments.isEmpty { menu.addItem(.separator()) }
-        add("Open Agent Undo…", #selector(open))
+        add("Open OhPhew…", #selector(open))
         if !model.config.folders.isEmpty { add("Protected Folders…", #selector(changeFolders)) }
         if !model.config.folders.isEmpty { add(model.config.paused ? "Resume" : "Pause", #selector(pause)) }
         if Model.isApp { add("Open at Login", #selector(login), on: SMAppService.mainApp.status == .enabled) }

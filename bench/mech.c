@@ -22,7 +22,7 @@ static void cb(ConstFSEventStreamRef r,void*i,size_t n,void*paths,const FSEventS
     if(f[k]&(kFSEventStreamEventFlagUserDropped|kFSEventStreamEventFlagKernelDropped))ndrop++;} lastev=now();}
 int main(int c,char**v){
   if(c<3)return 2; const char*m=v[1];
-  if(!strcmp(m,"snapshot")){int fd=open(v[2],O_RDONLY);int r=fs_snapshot_create(fd,"agent-undo-test",0);
+  if(!strcmp(m,"snapshot")){int fd=open(v[2],O_RDONLY);int r=fs_snapshot_create(fd,"ohphew-test",0);
     printf("fs_snapshot_create uid=%d: %s\n",getuid(),r?strerror(errno):"ok");return 0;}
   if(!strcmp(m,"dir")||!strcmp(m,"walk")){long long a=freeb(v[2]);double t=now();int r;
     if(m[0]=='d')r=clonefile(v[2],v[3],0);

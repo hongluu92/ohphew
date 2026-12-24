@@ -4,7 +4,7 @@ import Darwin
 import Foundation
 
 final class Watcher: @unchecked Sendable {
-    private let store: Store, queue = DispatchQueue(label: "agent-undo.watch")
+    private let store: Store, queue = DispatchQueue(label: "ohphew.watch")
     private var stream: FSEventStreamRef?, timer: DispatchSourceTimer?, lock: Int32 = -1
     private var first: Date?, last = Date(), agents = Set<String>(), notBefore = Date.distantPast, lastPrune = Date.distantPast
     // Many different files at once. Counted by path, so one log file that never stops growing cannot hold up the alarm.
@@ -17,14 +17,14 @@ final class Watcher: @unchecked Sendable {
 
     init(_ store: Store) {
         self.store = store
-        quiet = Double(ProcessInfo.processInfo.environment["AGENT_UNDO_QUIET"] ?? "") ?? 20
+        quiet = Double(ProcessInfo.processInfo.environment["OHPHEW_QUIET"] ?? "") ?? 20
     }
 
     /// Starts watching the configured folders. Also call it after the folders changed.
     func start() throws {
         if lock < 0 {
             lock = open(store.root + "/watch.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-            guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { close(lock); lock = -1; throw Failure("Agent Undo is already running. Look for its icon in the menu bar.") }
+            guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { close(lock); lock = -1; throw Failure("OhPhew is already running. Look for its icon in the menu bar.") }
         }
         let history = try History(store)
         if history.config.folders.isEmpty { try store.locked { try history.recoverConfig() } }
@@ -92,7 +92,7 @@ final class Watcher: @unchecked Sendable {
                 if now.timeIntervalSince(lastPrune) > 600 {
                     lastPrune = now
                     // Old copies that cannot be deleted are no reason to hold back an alarm or to stop protecting.
-                    do { try history.prune() } catch { NSLog("Agent Undo could not delete old copies: %@", "\(error)") }
+                    do { try history.prune() } catch { NSLog("OhPhew could not delete old copies: %@", "\(error)") }
                 }
                 return made
             }

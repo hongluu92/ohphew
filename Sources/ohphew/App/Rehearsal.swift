@@ -4,9 +4,9 @@ import AppKit
 import SwiftUI
 
 extension AppDelegate {
-    /// AGENT_UNDO_REHEARSE="protect:DIR run:SCRIPT alarm:a.png panelundo shot:b.png undo quit": uses the app's own buttons and draws it to files.
+    /// OHPHEW_REHEARSE="protect:DIR run:SCRIPT alarm:a.png panelundo shot:b.png undo quit": uses the app's own buttons and draws it to files.
     func rehearse() {
-        guard let script = ProcessInfo.processInfo.environment["AGENT_UNDO_REHEARSE"] else { return }
+        guard let script = ProcessInfo.processInfo.environment["OHPHEW_REHEARSE"] else { return }
         /// Asks the window server, which also draws the toolbar and materials. An app may do that for its own windows without permission.
         func photo(_ w: NSWindow?, _ file: String) {
             typealias Take = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?

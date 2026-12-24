@@ -12,7 +12,7 @@ struct WelcomeView: View {
         VStack(spacing: 14) {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 96, height: 96).accessibilityHidden(true)
             Text("An undo button for AI agents").font(.largeTitle.bold())
-            Text("Agent Undo quietly remembers how your folders looked.\nIf an agent deletes or scrambles something, put it back in one click.")
+            Text("OhPhew quietly remembers how your folders looked.\nIf an agent deletes or scrambles something, put it back in one click.")
                 .quiet().multilineTextAlignment(.center)
             if Model.isApp { Toggle("Open at login, so that protection does not stop when you restart", isOn: $atLogin) }
             Button("Protect Desktop and Documents") { model.setLogin(atLogin); model.protectUsual() }.controlSize(.large).buttonStyle(.borderedProminent).padding(.top, 6)

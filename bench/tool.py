@@ -4,7 +4,7 @@ sys.path.insert(0, os.path.dirname(__file__) + "/../tests")
 from tree import describe, diff
 bin, base, n = sys.argv[1], os.path.realpath(sys.argv[2]), sys.argv[3]
 w = base + "/work"; os.makedirs(w); subprocess.run([sys.executable, os.path.dirname(__file__) + "/make_tree.py", w, n], check=True)
-env = {**os.environ, "AGENT_UNDO_HOME": base + "/store"}
+env = {**os.environ, "OHPHEW_HOME": base + "/store"}
 def cli(label, *a):
     t = time.time(); r = subprocess.run([bin, *a], env=env, capture_output=True, text=True); dt = time.time() - t
     print(f"  {label:<34}{dt:7.2f}s  {(r.stdout + r.stderr).strip().splitlines()[0][:80]}", flush=True)

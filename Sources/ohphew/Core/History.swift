@@ -110,7 +110,7 @@ final class History {
         do {
             new.skipped = try store.capture(folders, entries, into: part)
             #if TESTHOOKS
-            if ProcessInfo.processInfo.environment["AGENT_UNDO_KILL"] == "record" { kill(getpid(), SIGKILL) }
+            if ProcessInfo.processInfo.environment["OHPHEW_KILL"] == "record" { kill(getpid(), SIGKILL) }
             #endif
             try save(new, in: part)
             try moveItem(part, path(new.id))
@@ -175,7 +175,7 @@ final class History {
     /// but never the last hour: that is where an accident would be. Age counts from when the next checkpoint replaced it:
     /// after a quiet month, the copy from before today's accident is a month old and the only one that has the files.
     func prune(now: Date = Date()) throws {
-        let floor = Int64(ProcessInfo.processInfo.environment["AGENT_UNDO_MIN_FREE"] ?? "") ?? 3 << 30
+        let floor = Int64(ProcessInfo.processInfo.environment["OHPHEW_MIN_FREE"] ?? "") ?? 3 << 30
         let busy = Set(sessions().filter { s in Transaction.all(s).contains { $0.report == nil } }.flatMap { [$0.info.before!, $0.info.after!].map(lastName) })
         // Left over when deleting one was interrupted.
         for n in names(store.checkpoints) where !n.hasSuffix(".part") && !busy.contains(n) && lookup(path(n) + "/about.json") == nil { try destroyStored(path(n)) }

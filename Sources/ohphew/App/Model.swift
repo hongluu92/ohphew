@@ -176,7 +176,7 @@ import SwiftUI
         panel.directoryURL = URL(fileURLWithPath: NSHomeDirectory())
         if panel.runModal() == .OK { add(panel.urls.map(\.path)) }
     }
-    static let isApp = Bundle.main.bundlePath.hasSuffix(".app") && ProcessInfo.processInfo.environment["AGENT_UNDO_REHEARSE"] == nil  // a rehearsal must not touch the login items
+    static let isApp = Bundle.main.bundlePath.hasSuffix(".app") && ProcessInfo.processInfo.environment["OHPHEW_REHEARSE"] == nil  // a rehearsal must not touch the login items
     func refreshLogin() { startsAtLogin = !Self.isApp || SMAppService.mainApp.status == .enabled }
     func setLogin(_ on: Bool) {
         guard Self.isApp else { return }

@@ -73,7 +73,7 @@ func list(_ root: String, complete: Bool = false, library: (String) -> Void = { 
         let path = String(cString: e.pointee.fts_path)
         if info == FTS_DNR {
             // Never mistake "not allowed to look" for "everything was deleted".
-            if path == root { throw Failure("macOS does not let Agent Undo read \(pretty(root)). Allow it in System Settings, Privacy & Security, Files and Folders.") }
+            if path == root { throw Failure("macOS does not let OhPhew read \(pretty(root)). Allow it in System Settings, Privacy & Security, Files and Folders.") }
             continue
         }
         guard info != FTS_NS, info != FTS_ERR, let st = e.pointee.fts_statp?.pointee else { continue }  // vanished while listing

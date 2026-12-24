@@ -5,7 +5,7 @@ import Foundation
 struct Store {
     let root: String
     static func open() throws -> Store {
-        let raw = ProcessInfo.processInfo.environment["AGENT_UNDO_HOME"] ?? NSHomeDirectory() + "/Library/Application Support/AgentUndo"
+        let raw = ProcessInfo.processInfo.environment["OHPHEW_HOME"] ?? NSHomeDirectory() + "/Library/Application Support/OhPhew"
         do { try FileManager.default.createDirectory(atPath: raw + "/sessions.noindex", withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
         catch CocoaError.fileWriteOutOfSpace { throw Failure("Not enough free disk space to start.") }
         return Store(root: try resolve(raw))
@@ -22,7 +22,7 @@ struct Store {
         defer { close(fd) }
         var tries = seconds * 20
         while flock(fd, LOCK_EX | LOCK_NB) != 0, tries > 0 { usleep(50_000); tries -= 1 }
-        guard tries > 0 else { throw Failure("Agent Undo is already busy in another window. Try again when it finishes.") }
+        guard tries > 0 else { throw Failure("OhPhew is already busy in another window. Try again when it finishes.") }
         setOpen(true)
         defer { setOpen(false) }
         return try body()
@@ -49,11 +49,11 @@ struct Store {
         var folders: [String] = []
         for path in try paths.map(resolve).sorted(by: { $0.utf8.count < $1.utf8.count }) where !folders.contains(where: { isInside(path, $0) }) {
             guard lookup(path)?.isDir == true else { throw Failure("\(pretty(path)) is not a folder.") }
-            if isInside(root, path) { throw Failure("\(pretty(path)) contains Agent Undo's own storage. Choose the folders inside it that matter, such as Documents.") }
-            if isInside(path, root) { throw Failure("That is Agent Undo's own storage.") }
+            if isInside(root, path) { throw Failure("\(pretty(path)) contains OhPhew's own storage. Choose the folders inside it that matter, such as Documents.") }
+            if isInside(path, root) { throw Failure("That is OhPhew's own storage.") }
             var a = stat(), b = stat()
             lstat(path, &a); lstat(root, &b)
-            guard a.st_dev == b.st_dev else { throw Failure("\(pretty(path)) is on a different disk from Agent Undo's storage (\(pretty(root))), so it cannot be protected without copying everything.") }
+            guard a.st_dev == b.st_dev else { throw Failure("\(pretty(path)) is on a different disk from OhPhew's storage (\(pretty(root))), so it cannot be protected without copying everything.") }
             folders.append(path)
         }
         guard !folders.isEmpty else { throw Failure("Choose at least one folder.") }
@@ -64,7 +64,7 @@ struct Store {
     /// newer date than the list and gets compared byte by byte. Returns what could not be read.
     func capture(_ folders: [String], _ entries: [Entry], into base: String, spare: Int64 = 0) throws -> [String] {
         let need = Int64(entries.count) * 1024 + spare
-        guard freeSpace(root) > need else { throw Failure("Not enough free disk space: Agent Undo needs about \(max(need >> 20, 1)) MB to protect \(entries.count) items.") }
+        guard freeSpace(root) > need else { throw Failure("Not enough free disk space: OhPhew needs about \(max(need >> 20, 1)) MB to protect \(entries.count) items.") }
         guard mkdir(base, 0o700) == 0 else { throw Failure(errno, base) }
         var skipped: [String] = []
         for (i, folder) in folders.enumerated() where lookup(folder) != nil { try clone(folder, to: "\(base)/\(i)") { skipped.append($0) } }
@@ -78,7 +78,7 @@ struct Store {
     }
     func session(_ id: String?) throws -> Session {
         guard let s = id == nil ? all().last : Session(store: self, id: id!) else {
-            throw Failure(id == nil ? "Nothing is protected yet. Start with: agent-undo start FOLDER" : "No session called \(id!).")
+            throw Failure(id == nil ? "Nothing is protected yet. Start with: ohphew start FOLDER" : "No session called \(id!).")
         }
         return s
     }

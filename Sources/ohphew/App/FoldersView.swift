@@ -49,7 +49,7 @@ struct GapsView: View {
         VStack(alignment: .leading, spacing: 8) {
             if let n = model.newest, n.cloudOnly > 0 { Text("\(n.cloudOnly) files exist only in iCloud. Open or download them in Finder, and they are protected from the next change on.") }
             if let n = model.newest, !n.skipped.isEmpty {
-                Text("macOS does not let Agent Undo read these:")
+                Text("macOS does not let OhPhew read these:")
                 ForEach(n.skipped.prefix(12), id: \.self) { Text(pretty($0)).font(.caption).textSelection(.enabled) }
                 if n.skipped.count > 12 { Text("… and \(n.skipped.count - 12) more").font(.caption) }
             }

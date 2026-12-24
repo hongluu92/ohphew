@@ -1,27 +1,27 @@
 import Foundation
 
 let usage = """
-Agent Undo: an undo button for when an AI agent changes your files.
+OhPhew: an undo button for when an AI agent changes your files.
 
 Automatic: keeps a week of history, no need to start anything first
-  agent-undo ui                  open the app (menu bar icon and window)
-  agent-undo watch [FOLDER...]   the same without a window; Ctrl-C stops it
-  agent-undo history             the moments when something changed
-  agent-undo changes --at ID     what changed in one moment (ID or "last")
-  agent-undo restore --at ID --all | PATH...     undo that moment, keep later work
-  agent-undo restore --since ID --all | PATH...  undo that moment and everything after it
-  agent-undo undo-restore --at last              undo the last such restore
+  ohphew ui                  open the app (menu bar icon and window)
+  ohphew watch [FOLDER...]   the same without a window; Ctrl-C stops it
+  ohphew history             the moments when something changed
+  ohphew changes --at ID     what changed in one moment (ID or "last")
+  ohphew restore --at ID --all | PATH...     undo that moment, keep later work
+  ohphew restore --since ID --all | PATH...  undo that moment and everything after it
+  ohphew undo-restore --at last              undo the last such restore
 
 By hand: one restore point
-  agent-undo start FOLDER...     protect folders, then let the agent work
-  agent-undo changes             what changed since then (--all for the full list, --json)
-  agent-undo stop                the agent is done; later edits are yours and are kept
-  agent-undo restore --all       put everything back
-  agent-undo restore PATH...     put back only these files or folders
-      --replace-newer            also replace files that changed after the session (they are saved first)
-  agent-undo undo-restore        changed your mind: undo the last restore
-  agent-undo sessions            list past sessions
-  agent-undo forget ID           delete a session's stored copies for good
+  ohphew start FOLDER...     protect folders, then let the agent work
+  ohphew changes             what changed since then (--all for the full list, --json)
+  ohphew stop                the agent is done; later edits are yours and are kept
+  ohphew restore --all       put everything back
+  ohphew restore PATH...     put back only these files or folders
+      --replace-newer        also replace files that changed after the session (they are saved first)
+  ohphew undo-restore        changed your mind: undo the last restore
+  ohphew sessions            list past sessions
+  ohphew forget ID           delete a session's stored copies for good
 
 Downloaded libraries (node_modules, Python's .venv) are left out: install them again instead.
 
@@ -32,7 +32,7 @@ func say(_ text: String) { print(text) }
 
 func describe(_ r: Report) {
     let n = "\(r.files) file\(r.files == 1 ? "" : "s")"
-    say(r.undoing ? "Restore undone: \(n) back to how the agent left them." : "Restored \(n). Changed your mind? agent-undo undo-restore")
+    say(r.undoing ? "Restore undone: \(n) back to how the agent left them." : "Restored \(n). Changed your mind? ohphew undo-restore")
     if !r.newer.isEmpty {
         say("\(r.newer.count) left alone because they changed since. To replace them too (they are saved first), add --replace-newer:")
         for p in r.newer.prefix(20) { say("  \(pretty(p))") }
@@ -81,7 +81,7 @@ func run(_ input: [String]) throws -> Int32 {
         case "stop":
             let s = try store.session(id)
             try s.stop()
-            say("Stopped. \(try Review(s).rows.count) changes recorded. See them with: agent-undo changes")
+            say("Stopped. \(try Review(s).rows.count) changes recorded. See them with: ohphew changes")
         case "changes":
             let s = try chosen()
             try finishInterrupted(s)
@@ -122,10 +122,10 @@ func run(_ input: [String]) throws -> Int32 {
         case "sessions":
             for s in store.all() { say("\(s.info.id)  \(s.info.stopped == nil ? "running" : "stopped")  \(s.info.files) files  \(s.info.folders.map(pretty).joined(separator: ", "))") }
         case "forget":
-            guard let id = args.first else { throw Failure("Which session? See: agent-undo sessions") }
+            guard let id = args.first else { throw Failure("Which session? See: ohphew sessions") }
             try store.session(id).forget()
             say("Deleted the stored copies of session \(id). It can no longer be undone.")
-        default: throw Failure("Unknown command \(command). Try: agent-undo help")
+        default: throw Failure("Unknown command \(command). Try: ohphew help")
         }
         return 0
     }
@@ -135,11 +135,11 @@ func watch(_ store: Store, _ paths: [String]) throws -> Never {
     let history = try History(store)
     if !paths.isEmpty { try history.set(.init(folders: store.validated(paths))) }
     if history.config.folders.isEmpty { try store.locked { try history.recoverConfig() } }
-    guard !history.config.folders.isEmpty else { throw Failure("Which folders? For example: agent-undo watch ~/Documents ~/Desktop") }
+    guard !history.config.folders.isEmpty else { throw Failure("Which folders? For example: ohphew watch ~/Documents ~/Desktop") }
     let watcher = Watcher(store)
     watcher.report = { made, problem in
         if let problem { say("Problem: \(problem)") }
-        if let m = made { say(m.summary.isEmpty ? "Protected \(m.files) files." : "\(m.id)  \(m.summary)\(m.alarming ? "  <- to undo: agent-undo restore --at last --all" : "")") }
+        if let m = made { say(m.summary.isEmpty ? "Protected \(m.files) files." : "\(m.id)  \(m.summary)\(m.alarming ? "  <- to undo: ohphew restore --at last --all" : "")") }
     }
     try watcher.start()
     say("Watching \(history.config.folders.map(pretty).joined(separator: ", ")). Ctrl-C stops.")
@@ -150,6 +150,6 @@ neverDownloadFromCloud()
 setvbuf(stdout, nil, _IOLBF, 0)
 do { exit(try run(Array(CommandLine.arguments.dropFirst()))) } catch {
     if let f = error as? Failure, f.code == ENOSPC || f.code == EDQUOT { say("The disk is full, so nothing was changed. Free some space and try again."); exit(1) }
-    FileHandle.standardError.write(Data("agent-undo: \(error)\n".utf8))
+    FileHandle.standardError.write(Data("ohphew: \(error)\n".utf8))
     exit(1)
 }
