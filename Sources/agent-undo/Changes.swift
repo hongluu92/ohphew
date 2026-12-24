@@ -39,7 +39,9 @@ struct Change: Codable {
     var detail: String?
     var modified: Double?      // seconds since 1970, when known
 
-    var words: String {
+    /// One plain line. Paths are shown from the protected folder down.
+    func words(_ folders: [String]) -> String {
+        let pretty = { (p: String) in shortened(p, folders) }
         let thing = isFolder ? "folder " : ""
         let count = whole ? " (\(files) file\(files == 1 ? "" : "s"))" : ""
         let extra = detail.map { " [\($0)]" } ?? ""
@@ -52,6 +54,20 @@ struct Change: Codable {
             return "\(renamed ? "Renamed " : "Moved   ") \(thing)\(pretty(from!)) → \(renamed ? lastName(path) : pretty(path))\(count)\(extra)"
         }
     }
+}
+
+func shortened(_ path: String, _ folders: [String]) -> String {
+    guard let f = folders.first(where: { isInside(path, $0) }) else { return pretty(path) }
+    if path == f { return lastName(f) }
+    return folders.count == 1 ? String(path.dropFirst(f.count + 1)) : lastName(f) + path.dropFirst(f.count)
+}
+
+/// "7 files deleted, 1 edited, 2 moved or renamed, 3 new"
+func headline(_ rows: [Change]) -> String {
+    var n: [Change.Kind: Int] = [:]
+    for r in rows where !r.isFolder || r.whole || r.kind == .edited { n[r.kind, default: 0] += r.files }
+    let parts = [(Change.Kind.deleted, "deleted"), (.edited, "edited"), (.moved, "moved or renamed"), (.created, "new")].compactMap { k, w in n[k].map { "\($0) \(w)" } }
+    return parts.joined(separator: ", ")
 }
 
 /// nil when both are the same; otherwise what differs.

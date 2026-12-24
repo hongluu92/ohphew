@@ -66,9 +66,10 @@ func run(_ input: [String]) throws -> Int32 {
                 break
             }
             if r.rows.isEmpty { say("Nothing changed."); break }
+            say("In \(s.info.folders.map(pretty).joined(separator: ", ")): \(headline(r.rows))")
             for row in all ? r.rows[...] : r.rows.prefix(60) {
                 let note = [.restored: "   ✓ restored", .newer: "   ! changed again since"][r.state(row)] ?? ""
-                say("  " + row.words + note)
+                say("  " + row.words(s.info.folders) + note)
             }
             if !all && r.rows.count > 60 { say("  … and \(r.rows.count - 60) more (--all shows them)") }
             say("This lists every change in the folder during the session, including any you made yourself.")
