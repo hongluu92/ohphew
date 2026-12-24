@@ -499,9 +499,19 @@ class Upkeep(Watched):
         self.sample(); p = self.watch(self.w)
         for act in (lambda: self.write("one"), lambda: self.write("two"), lambda: shutil.rmtree(self.w + "/r"), lambda: self.write("three")): self.moment(act); time.sleep(0.4)
         self.end(p); q = time.time() % 900 / 3600; early = 3 + q  # all of them in one quarter of an hour
-        self.age([early - 0.02, early - 0.05, early - 0.08, early - 0.11, 1.5]); self.watch(); self.until(lambda: len(self.points()) == 3, "thinning")
-        self.assertEqual([m["summary"] for m in self.history()], ["1 new", "30 deleted"])
+        self.age([early - 0.02, early - 0.05, early - 0.08, early - 0.11, 1.5]); self.watch(); self.until(lambda: len(self.points()) == 4, "thinning")
+        self.assertEqual([m["summary"] for m in self.history()], ["1 new", "30 deleted", "2 new"])
         self.cli("restore", "--at", self.history()[1]["id"], "--all"); self.assertEqual(len(os.listdir(self.w + "/r")), 30)
+
+    def test_thinning_keeps_both_ends_of_every_choice_of_folders(self):
+        """Without the first and the last copy of a choice, what happened under it could not be undone any more."""
+        self.sample(); before = describe(self.w); other = self.tmp + "/other"; os.mkdir(other); p = self.watch(self.w)
+        self.moment(lambda: self.write("one")); self.moment(lambda: os.unlink(self.w + "/notes.txt")); self.end(p)
+        n = len(self.points()); p = self.watch(other); self.until(lambda: len(self.points()) > n, "the new choice")
+        self.moment(lambda: Path(other, "x").write_text("x")); self.end(p)
+        q = time.time() % 900 / 3600; self.age([3 + q - 0.02, 3 + q - 0.05, 3 + q - 0.08, 3 + q - 0.11, 3 + q - 0.14]); Path(other, "y").write_text("y")
+        p = self.watch(); self.until(lambda: any("1 new" in l for l in p.lines), "a new moment")
+        m = self.history(); self.assertEqual([x["summary"] for x in m], ["1 new", "1 new", "1 deleted, 1 new"]); self.cli("restore", "--at", m[2]["id"], "--all"); self.same(before)
 
     def test_folders_macos_protects_from_deletion_are_thinned_too(self):
         """Desktop and Documents carry "everyone deny delete", and so do their copies. That must stop neither the cleaning nor an alarm."""
@@ -509,12 +519,12 @@ class Upkeep(Watched):
         self.sample()
         for d in ("", "/Invoices"): subprocess.run(["chmod", "+a", "everyone deny delete", self.w + d], check=True)
         p = self.watch(self.w)
-        for n in ("one", "two", "three"): self.moment(lambda: self.write(n))
-        self.end(p); q = time.time() % 900 / 3600; self.age([3 + q - 0.02, 3 + q - 0.05, 3 + q - 0.08, 1.5])
+        for n in ("one", "two", "three", "four"): self.moment(lambda: self.write(n))
+        self.end(p); q = time.time() % 900 / 3600; self.age([3 + q - 0.02, 3 + q - 0.05, 3 + q - 0.08, 3 + q - 0.11, 1.5])
         before = describe(self.w); left = self.points()[0]
         with self.storage(): (left / "about.json").unlink()  # what version 0.3.0 left behind when it failed here
         shutil.rmtree(self.w + "/r"); p = self.watch()
-        self.until(lambda: any("30 deleted" in l and "to undo" in l for l in p.lines), "the alarm"); self.until(lambda: len(self.points()) == 3, "thinning")
+        self.until(lambda: any("30 deleted" in l and "to undo" in l for l in p.lines), "the alarm"); self.until(lambda: len(self.points()) == 4, "thinning")
         self.assertNotIn(left, self.points()); self.assertEqual([l for l in p.lines if "Problem" in l], [])
         self.cli("restore", "--at", "last", "--all"); self.same(before)
 

@@ -169,7 +169,8 @@ final class History {
 
     // MARK: Tidying up
 
-    /// Everything from the last hour, one checkpoint per quarter of an hour for a day, then one an hour for a week. In a busy
+    /// Everything from the last hour, one checkpoint per quarter of an hour for a day, then one an hour for a week, and always both
+    /// ends of every choice of folders. In a busy
     /// folder of 25,000 files, keeping all of a day would take several GB. The first day keeps both sides of every alarm. Older history goes first when the disk runs low,
     /// but never the last hour: that is where an accident would be. Age counts from when the next checkpoint replaced it:
     /// after a quiet month, the copy from before today's accident is a month old and the only one that has the files.
@@ -179,12 +180,14 @@ final class History {
         // Left over when deleting one was interrupted.
         for n in names(store.checkpoints) where !n.hasSuffix(".part") && !busy.contains(n) && lookup(path(n) + "/about.json") == nil { try destroyStored(path(n)) }
         var all = checkpoints(), kept: [Int]?
-        for (c, next) in zip(all, all.dropFirst()).reversed() where !busy.contains(c.id) {
+        for (i, (c, next)) in zip(all, all.dropFirst()).enumerated().reversed() where !busy.contains(c.id) {
+            // The first and the last copy of one choice of folders have no neighbour that could stand in for them.
+            let end = next.folders != c.folders || i == 0 || all[i - 1].folders != c.folders
             let age = now.timeIntervalSince(next.time), step = age > 86400 ? 3600 : 900
             if age > Self.keep { try drop(c, &all); continue }
             if age <= 3600 { continue }
             let slot = [step, Int(c.time.timeIntervalSince1970) / step]
-            if slot == kept, age > 86400 || !(c.alarming || next.alarming) { try drop(c, &all) } else { kept = slot }
+            if slot == kept, !end, age > 86400 || !(c.alarming || next.alarming) { try drop(c, &all) } else { kept = slot }
         }
         while freeSpace(store.root) < floor, all.count > 1, case let c = all[0], now.timeIntervalSince(all[1].time) > 3600, !busy.contains(c.id) { try drop(c, &all) }
         for s in sessions() where now.timeIntervalSince1970 - Double(lookup(s.dir)?.mtime ?? 0) / 1e9 > Self.keep && Transaction.all(s).allSatisfy({ $0.report != nil }) { try destroyStored(s.dir) }
