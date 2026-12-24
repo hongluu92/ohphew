@@ -46,7 +46,8 @@ No admin password, no account, no network access, no dependencies. Copies live i
 - **It cannot tell who made a change.** Edits you or another app make while a session runs are listed together with the agent's. macOS reveals that only to approved security software.
 - **It cannot undo anything outside your chosen folders** or outside this Mac: sent email, payments, posts, databases, other apps' cloud data. Restoring a file in a synced folder syncs the restored version.
 - Only what existed when you pressed Start is protected. Between Start and Restore there is one restore point, not a full history.
-- It is not a backup. The copies are on the same disk, and an agent running as you could delete them.
+- It is not a backup. The copies are on the same disk. They are closed (no permissions) whenever Agent Undo is not using them, so an accidental `rm -rf` of your home folder leaves them behind, but a program running as you could still open and delete them on purpose, or hit the moment they are in use.
+- Downloaded libraries (`node_modules`, and `.venv` or `venv` made by Python) are not protected: install them again. Build folders are protected like everything else.
 - The folders must be on the same disk as the storage. Your whole home folder cannot be chosen, only folders inside it.
 - Space used by files the agent deleted is not freed until you forget the session.
 - Files that exist only in iCloud may not be protected. Folders in active use (databases, photo libraries) are not copied at one single instant.

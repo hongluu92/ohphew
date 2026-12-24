@@ -1,6 +1,6 @@
 """Black-box tests: drive the real command line on temp folders and compare every file by hash and metadata.
 Run: swift build && python3 -m unittest discover -s tests"""
-import json, os, random, shutil, signal, subprocess, tempfile, threading, time, unicodedata, unittest
+import contextlib, fcntl, json, os, random, shutil, signal, subprocess, tempfile, threading, time, unicodedata, unittest
 from pathlib import Path
 from tree import acls, describe, diff
 
@@ -27,6 +27,7 @@ class Case(unittest.TestCase):
         os.mkdir(self.w)
 
     def clean(self):
+        for d in Path(self.tmp).glob("store*/*.noindex"): d.chmod(0o700)
         subprocess.run(["chflags", "-R", "nouchg", self.tmp], stderr=subprocess.DEVNULL)
         subprocess.run(["chmod", "-RN", self.tmp], stderr=subprocess.DEVNULL)
         subprocess.run(["chmod", "-R", "u+rwX", self.tmp], stderr=subprocess.DEVNULL)
@@ -36,6 +37,18 @@ class Case(unittest.TestCase):
         r = subprocess.run([BIN, *args], capture_output=True, text=True, env={**os.environ, "AGENT_UNDO_HOME": self.home, **env})
         if code is not None: self.assertEqual(r.returncode, code, f"{args}\n{r.stdout}{r.stderr}")
         return r.stdout + r.stderr
+
+    @contextlib.contextmanager
+    def storage(self):
+        """Look into the app's storage, which is closed whenever the app is not using it. Waits its turn like the app does."""
+        dirs = [d for d in (Path(self.home, n + ".noindex") for n in ("sessions", "undos", "checkpoints")) if d.exists()]
+        if not dirs: yield; return
+        with open(self.home + "/lock", "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            for d in dirs: d.chmod(0o700)
+            try: yield
+            finally:
+                for d in dirs: d.chmod(0)
 
     def write(self, rel, data=b"x"):
         p = Path(self.w, rel); p.parent.mkdir(parents=True, exist_ok=True)
@@ -291,7 +304,8 @@ class Safety(Case):
 
     def test_forget_frees_storage(self):
         self.sample(); os.chflags(self.w + "/notes.txt", 2); os.chmod(self.w + "/Invoices", 0o555); self.cli("start", self.w); self.cli("stop")
-        id = self.cli("sessions").split()[0]; self.cli("forget", id); self.assertEqual(os.listdir(self.home + "/sessions.noindex"), [])
+        id = self.cli("sessions").split()[0]; self.cli("forget", id)
+        with self.storage(): self.assertEqual(os.listdir(self.home + "/sessions.noindex"), [])
 
 
 class Killed(Case):
@@ -303,7 +317,7 @@ class Killed(Case):
 
     def test_killed_at_every_step(self):
         self.scene(); self.cli("restore", "--all")
-        plan = json.loads(Path(next(Path(self.home).glob("sessions.noindex/*/restore-000001/plan.json"))).read_text())
+        with self.storage(): plan = json.loads(Path(next(Path(self.home).glob("sessions.noindex/*/restore-000001/plan.json"))).read_text())
         n = len(plan["steps"]); self.assertGreaterEqual(n, 7)
         for i in range(n):
             for moment in ("staged", "applied"):
@@ -360,6 +374,205 @@ class Fuzz(Case):
                         elif act == 5 and not os.path.islink(p): os.chmod(p, r.choice([0o755, 0o700, 0o744]))
                         elif act == 6 and os.path.isfile(p): os.unlink(p); os.symlink(r.choice(["a", "/nowhere"]), p)
                 self.round_trip(agent, stop=r.random() < 0.5)
+
+
+class Watched(Case):
+    """The background history: nobody presses start."""
+    def watch(self, *folders, ok=True, **env):
+        p = subprocess.Popen([BIN, "watch", *folders], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             env={**os.environ, "AGENT_UNDO_HOME": self.home, "AGENT_UNDO_QUIET": "0.6", **env})
+        self.addCleanup(self.end, p); p.lines = []
+        threading.Thread(target=lambda: p.lines.extend(iter(p.stdout.readline, "")), daemon=True).start()
+        if ok: self.until(lambda: self.points(), "first checkpoint")
+        return p
+
+    def end(self, p, sig=signal.SIGTERM):
+        if p.poll() is None: p.send_signal(sig); p.wait()
+
+    def until(self, what, label, seconds=15):
+        end = time.time() + seconds
+        while time.time() < end:
+            if got := what(): return got
+            time.sleep(0.1)
+        self.fail(f"waited in vain for: {label}")
+
+    def points(self, parts=False):
+        with self.storage(): return sorted(p for p in Path(self.home, "checkpoints.noindex").glob("*") if (p.suffix == ".part") == parts)
+    def history(self): return json.loads(self.cli("history", "--json"))
+    def moment(self, act):
+        """Do something and wait until it shows up as one new moment."""
+        n = len(self.points()); time.sleep(0.3); act(); self.until(lambda: len(self.points()) > n, "a new moment"); return self.history()[0]
+
+
+class Automatic(Watched):
+    def test_wiped_folder_comes_back_and_undo_can_be_undone(self):
+        self.sample(); before = describe(self.w); self.watch(self.w)
+        m = self.moment(lambda: shutil.rmtree(self.w + "/Invoices")); after = describe(self.w)
+        self.assertEqual((m["deleted"], m["summary"], m["names"]), (7, "7 deleted", ["Invoices"]))
+        undo = self.moment(lambda: self.cli("restore", "--at", "last", "--all")); self.same(before); self.assertTrue(undo["byUndo"])
+        self.cli("undo-restore", "--at", "last"); self.same(after)
+
+    def test_undo_one_old_moment_keeps_later_work(self):
+        self.sample(); self.watch(self.w)
+        bad = self.moment(lambda: [shutil.rmtree(self.w + "/Invoices"), Path(self.w, "notes.txt").write_text("agent")])["id"]
+        self.moment(lambda: self.write("later.txt", "my later work")); self.moment(lambda: Path(self.w, "notes.txt").write_text("my own rewrite"))
+        self.assertIn("1 left alone", self.cli("restore", "--at", bad, "--all", code=2))
+        self.assertEqual(self.read("later.txt"), "my later work"); self.assertEqual(self.read("notes.txt"), "my own rewrite"); self.assertEqual(self.read("Invoices/summary.txt"), "sum")
+
+    def test_undo_everything_since(self):
+        self.sample(); before = describe(self.w); self.watch(self.w)
+        first = self.moment(lambda: os.rename(self.w + "/Invoices", self.w + "/Bills"))["id"]
+        self.moment(lambda: Path(self.w, "Bills/summary.txt").write_text("x")); self.moment(lambda: shutil.rmtree(self.w + "/Bills/2025"))
+        self.cli("restore", "--since", first, "--all"); self.same(before)
+
+    def test_one_file_from_a_moment(self):
+        self.sample(); self.watch(self.w); self.moment(lambda: shutil.rmtree(self.w + "/Invoices"))
+        self.cli("restore", "--at", "last", self.w + "/Invoices/2025/inv4.txt"); self.assertEqual(os.listdir(self.w + "/Invoices/2025"), ["inv4.txt"])
+
+
+class Upkeep(Watched):
+    """More of the same, in its own group so that both run side by side."""
+    def test_catches_up_after_being_closed(self):
+        self.sample(); before = describe(self.w); p = self.watch(self.w); self.end(p)
+        shutil.rmtree(self.w + "/photos"); self.watch(); self.until(lambda: len(self.points()) == 2, "catching up")
+        self.cli("restore", "--at", "last", "--all"); self.same(before)
+
+    def test_protected_folder_itself_wiped_then_still_watched(self):
+        self.sample(); before = describe(self.w); self.watch(self.w); self.moment(lambda: shutil.rmtree(self.w))
+        self.moment(lambda: self.cli("restore", "--at", "last", "--all")); self.same(before)
+        self.assertEqual(self.moment(lambda: os.unlink(self.w + "/notes.txt"))["names"], ["notes.txt"])
+
+    def test_nothing_to_report(self):
+        self.sample(); self.watch(self.w); p = self.write("temp"); os.unlink(p); Path(self.w, ".DS_Store").write_text("x"); time.sleep(3)
+        self.assertEqual(len(self.points()), 1)
+
+    def test_only_one_watcher(self):
+        self.sample(); self.watch(self.w); q = self.watch(ok=False); self.assertEqual(q.wait(), 1)
+
+    def test_folder_that_may_not_be_read_is_not_a_deletion(self):
+        """What a refused privacy prompt looks like. It must not appear as "everything deleted"."""
+        self.sample(); p = self.watch(self.w); os.chmod(self.w, 0); self.addCleanup(os.chmod, self.w, 0o755)
+        self.until(lambda: any("does not let" in l for l in p.lines), "a clear problem"); self.assertEqual(len(self.points()), 1)
+        os.chmod(self.w, 0o755); self.assertEqual(self.history(), [])
+
+    def test_killed_while_recording(self):
+        self.sample(); before = describe(self.w); p = self.watch(self.w); self.end(p); shutil.rmtree(self.w + "/Invoices")
+        p = self.watch(ok=False, AGENT_UNDO_KILL="record"); self.assertEqual(p.wait(), -signal.SIGKILL)
+        parts = lambda: self.points(parts=True); self.assertEqual((len(parts()), self.history()), (1, []))
+        self.watch(); self.until(self.history, "a moment"); self.assertEqual(parts(), [])
+        self.cli("restore", "--at", "last", "--all"); self.same(before)
+
+    def test_watcher_finishes_a_killed_restore(self):
+        self.sample(); before = describe(self.w); self.watch(self.w); self.moment(lambda: [shutil.rmtree(self.w + "/Invoices"), os.unlink(self.w + "/notes.txt")])
+        self.cli("restore", "--at", "last", "--all", code=-signal.SIGKILL, AGENT_UNDO_KILL="0:applied")
+        self.until(lambda: os.path.exists(self.w + "/notes.txt") and os.path.exists(self.w + "/Invoices"), "the rest of the restore"); time.sleep(0.5); self.same(before)
+
+    def test_agent_hint(self):
+        self.sample(); fake = self.tmp + "/claude"; shutil.copy("/bin/sleep", fake); self.watch(self.w)
+        p = subprocess.Popen([fake, "30"]); self.addCleanup(self.end, p)
+        self.assertIn("Claude", self.moment(lambda: self.write("n.txt"))["agents"])
+
+    def age(self, hours):
+        """Pretend checkpoint i was made hours[i] ago."""
+        points = self.points()
+        with self.storage():
+            for p, h in zip(points, hours):
+                f = p / "about.json"; c = json.loads(f.read_text()); c["time"] -= h * 3600; f.write_text(json.dumps(c))
+
+    def test_old_history_is_thinned_but_still_undoes(self):
+        self.sample(); p = self.watch(self.w); states = [describe(self.w)]
+        for act in (lambda: self.write("one"), lambda: shutil.rmtree(self.w + "/Invoices"), lambda: self.write("two"), lambda: os.unlink(self.w + "/notes.txt")):
+            self.moment(act); states.append(describe(self.w))
+        self.end(p); hour = time.time() % 3600 / 3600  # so that the middle two fall into one clock hour
+        self.age([24 * 9, 24 * 8, 30 + hour - 0.2, 30 + hour - 0.6, 26]); self.watch(); self.until(lambda: len(self.points()) == 3, "thinning")
+        h = self.history(); self.assertEqual([m["summary"] for m in h], ["1 deleted", "7 deleted, 1 new"])
+        self.cli("restore", "--since", h[-1]["id"], "--all"); self.same(states[1])
+
+    def test_low_disk_drops_old_history_but_never_the_last_hour(self):
+        self.sample(); p = self.watch(self.w); self.moment(lambda: self.write("a")); self.moment(lambda: self.write("b")); before = describe(self.w)
+        self.moment(lambda: shutil.rmtree(self.w + "/Invoices")); self.end(p); self.age([5, 3, 0.5, 0])
+        self.watch(AGENT_UNDO_MIN_FREE=str(1 << 60)); self.until(lambda: len(self.points()) == 3, "dropping"); time.sleep(1); self.assertEqual(len(self.points()), 3)
+        self.cli("restore", "--at", "last", "--all"); self.same(before)
+
+    def test_accident_after_a_long_quiet_time(self):
+        """The copy from before the accident is old, but it is the only one that still has the files."""
+        for hours, env in ((24 * 30, {}), (5, {"AGENT_UNDO_MIN_FREE": str(1 << 60)})):
+            with self.subTest(hours=hours):
+                self.home, self.w = f"{self.tmp}/store{hours}", f"{self.tmp}/work{hours}"; self.sample()
+                before = describe(self.w); p = self.watch(self.w); self.end(p); self.age([hours])
+                shutil.rmtree(self.w + "/Invoices"); p = self.watch(**env); self.until(lambda: any("deleted" in l for l in p.lines), "the accident"); time.sleep(1)
+                self.end(p); self.cli("restore", "--at", "last", "--all"); self.same(before)
+
+
+class Guard(Watched):
+    """What keeps the history itself safe and useful."""
+    def test_copies_survive_a_wiped_home_folder(self):
+        self.sample(); before = describe(self.w); p = self.watch(self.w); self.end(p)
+        subprocess.run(["rm", "-rf", self.home, self.w], stderr=subprocess.DEVNULL); self.assertFalse(os.path.exists(self.w))
+        self.watch(); self.until(self.history, "a moment"); self.cli("restore", "--at", "last", "--all"); self.same(before)
+
+    def test_home_folder_wiped_while_watching(self):
+        self.sample(); before = describe(self.w); self.watch(self.w); time.sleep(0.3)
+        subprocess.run(["rm", "-rf", self.home, self.w], stderr=subprocess.DEVNULL)
+        self.until(lambda: len(self.points()) == 2, "the accident"); self.cli("restore", "--at", "last", "--all"); self.same(before)
+
+    def test_manual_session_survives_too(self):
+        self.sample(); before = describe(self.w); self.cli("start", self.w)
+        shutil.rmtree(self.home, ignore_errors=True); shutil.rmtree(self.w); self.cli("restore", "--all"); self.same(before)
+
+    def test_closed_again_after_every_command_even_a_failed_one(self):
+        self.sample(); self.cli("start", self.w); self.cli("restore", self.w + "/nothing", code=1)
+        for n in ("sessions", "undos", "checkpoints"): self.assertEqual(os.stat(f"{self.home}/{n}.noindex").st_mode & 0o777, 0, n)
+
+    def test_many_overwritten_files_raise_the_alarm(self):
+        for i in range(40): self.write(f"reports/{i}.txt", f"report {i}")
+        self.sample(); before = describe(self.w); p = self.watch(self.w)
+        self.moment(lambda: self.write("notes.txt", "one edit")); self.assertFalse(any("to undo" in l for l in p.lines))
+        self.cli("restore", "--at", "last", "--all"); self.until(lambda: len(self.points()) == 3, "the restore")
+        m = self.moment(lambda: [Path(self.w, f"reports/{i}.txt").write_text("garbage") for i in range(40)])
+        self.assertEqual((m["deleted"], m["edited"]), (0, 40)); self.until(lambda: any("to undo" in l for l in p.lines), "the alarm")
+        self.cli("restore", "--at", "last", "--all"); self.same(before)
+
+    def test_only_new_dates_are_no_alarm(self):
+        for i in range(40): self.write(f"r/{i}.txt")
+        p = self.watch(self.w); m = self.moment(lambda: [os.utime(f"{self.w}/r/{i}.txt") for i in range(40)])
+        self.assertEqual(m["edited"], 0); time.sleep(0.5); self.assertFalse(any("to undo" in l for l in p.lines))
+
+    def test_history_from_the_previous_version_is_still_read(self):
+        self.sample(); before = describe(self.w); p = self.watch(self.w); self.moment(lambda: shutil.rmtree(self.w + "/Invoices")); self.end(p); points = self.points()
+        with self.storage():
+            for q in points: f = q / "about.json"; c = json.loads(f.read_text()); c.pop("edited", None); f.write_text(json.dumps(c))
+        self.assertEqual(len(self.history()), 1); self.cli("restore", "--at", "last", "--all"); self.same(before)
+
+    def libraries(self):
+        self.write("app/package.json"); self.write("app/src/main.js", "code"); self.write("app/build/real.txt", "mine")
+        for i in range(30): self.write(f"app/node_modules/lib{i}/index.js")
+        self.write("py/.venv/pyvenv.cfg"); self.write("py/.venv/lib/x.py"); self.write("py/run.py", "code")
+        self.write("trips/venv/photo.jpg", "a folder that merely has that name")
+
+    def test_downloaded_libraries_are_left_out(self):
+        self.libraries(); p = self.watch(self.w); base = self.points()[0]
+        with self.storage(): kept = {str(f.relative_to(base / "0")) for f in (base / "0").rglob("*") if f.is_file()}
+        self.assertEqual(kept, {"app/package.json", "app/src/main.js", "app/build/real.txt", "py/run.py", "trips/venv/photo.jpg"})
+        shutil.rmtree(self.w + "/app/node_modules"); shutil.rmtree(self.w + "/py/.venv"); time.sleep(2.5); self.assertEqual(self.history(), [])
+        self.moment(lambda: shutil.rmtree(self.w + "/app")); self.cli("restore", "--at", "last", "--all")
+        self.assertEqual((self.read("app/src/main.js"), self.read("app/build/real.txt")), ("code", "mine"))
+
+    def test_restoring_leaves_present_libraries_alone(self):
+        self.libraries(); before = describe(self.w); self.cli("start", self.w)
+        Path(self.w, "app/src/main.js").write_text("agent"); os.rename(self.w + "/app", self.w + "/moved"); self.write("new/node_modules/a/i.js"); self.write("new/x.js")
+        after = describe(self.w); self.cli("stop"); self.cli("restore", "--all")
+        self.assertEqual(self.read("app/src/main.js"), "code"); self.assertFalse(os.path.exists(self.w + "/new"))
+        self.cli("undo-restore"); self.same(after); self.cli("restore", "--all")
+
+    def test_copies_that_still_contain_libraries(self):
+        """Made by a version that did not leave them out: that must not look like a mass deletion."""
+        self.libraries(); p = self.watch(self.w); self.end(p); base = self.points()[0]
+        with self.storage():
+            shutil.copytree(self.w + "/app/node_modules", base / "0/app/node_modules"); l = base / "list"; old = l.read_bytes().split(b"\0")
+            i = next(i for i, x in enumerate(old) if x.endswith(b"/app")) + 1; st = os.stat(self.w + "/app/node_modules")
+            old[i:i] = [f"{st.st_mode} 0 0 {st.st_ino} 1 1 {self.w}/app/node_modules".encode(), f"33188 0 1 999 1 1 {self.w}/app/node_modules/x.js".encode()]; l.write_bytes(b"\0".join(old))
+        self.watch(); time.sleep(1.5); self.assertEqual(self.history(), [])
 
 
 class DiskFull(Case):

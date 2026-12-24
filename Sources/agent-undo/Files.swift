@@ -24,6 +24,7 @@ struct Entry {
     var mode: UInt16, flags: UInt32, size: Int64, ino: UInt64, mtime: Int64, ctime: Int64
     var type: UInt16 { mode & S_IFMT }
     var isDir: Bool { type == S_IFDIR }
+    var cloudOnly: Bool { flags & UInt32(SF_DATALESS) != 0 }
 
     init(_ path: String, _ st: stat) {
         self.path = path
@@ -49,8 +50,16 @@ func lookup(_ path: String) -> Entry? {
 /// Finder rewrites .DS_Store whenever a folder is opened, so it is never reported as a change.
 let ignoredName = ".DS_Store"
 
-/// Everything under `root` (parents before children). Empty if root does not exist.
-func list(_ root: String, unreadable: ((String) -> Void)? = nil) throws -> [Entry] {
+/// Downloaded libraries: large, quick to install again, and rewritten thousands of files at a time. They are neither stored
+/// nor compared. Build folders are not on the list, because people also keep real work in folders called "build".
+func isLibrary(_ path: String) -> Bool {
+    let name = lastName(path)
+    return name == "node_modules" || (name == ".venv" || name == "venv") && lookup(path + "/pyvenv.cfg") != nil
+}
+
+/// Everything under `root` (parents before children). Empty if root does not exist. Libraries are left out and handed to
+/// `library` instead; `complete` lists them too.
+func list(_ root: String, complete: Bool = false, library: (String) -> Void = { _ in }) throws -> [Entry] {
     guard lookup(root) != nil else { return [] }
     var out: [Entry] = []
     let arg = strdup(root); defer { free(arg) }
@@ -62,11 +71,16 @@ func list(_ root: String, unreadable: ((String) -> Void)? = nil) throws -> [Entr
         let info = Int32(e.pointee.fts_info)
         if info == FTS_DP { continue }
         let path = String(cString: e.pointee.fts_path)
-        if info == FTS_DNR { unreadable?(path); continue }
+        if info == FTS_DNR {
+            // Never mistake "not allowed to look" for "everything was deleted".
+            if path == root { throw Failure("macOS does not let Agent Undo read \(pretty(root)). Allow it in System Settings, Privacy & Security, Files and Folders.") }
+            continue
+        }
         guard info != FTS_NS, info != FTS_ERR, let st = e.pointee.fts_statp?.pointee else { continue }  // vanished while listing
         if device == nil { device = st.st_dev }
         if st.st_dev != device { throw Failure("\(pretty(path)) is on another disk. Protect it separately.") }
         if path.hasSuffix("/" + ignoredName) { continue }
+        if !complete, info == FTS_D, path != root, isLibrary(path) { fts_set(walk, e, FTS_SKIP); library(path); continue }
         out.append(Entry(path, st))
     }
     return out
@@ -139,12 +153,19 @@ func copyMetadata(from src: String, to dst: String) {
     setDate(dst, s.mtime)
 }
 
+/// Files that exist only in iCloud must never be downloaded just because we looked at them.
+func neverDownloadFromCloud() { setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) }
+
 // MARK: Cloning
 
 /// Copy-on-write copy of a file or folder: no file data is duplicated. clonefile() alone drops access lists, setuid bits
 /// and folder dates, so those are repaired afterwards. Files that cannot be read are skipped and reported.
 func clone(_ src: String, to dst: String, skipped: (String) -> Void) throws {
-    try cloneData(src, dst, skipped)
+    // A folder with a library somewhere inside is rebuilt level by level, everything else is cloned in one go.
+    var libraries = Set<String>(), around = Set<String>()
+    _ = try list(src) { libraries.insert($0) }
+    for l in libraries { var p = parent(l); while isInside(p, src), around.insert(p).inserted { p = parent(p) } }
+    try cloneData(src, dst, libraries, around, skipped)
     var folders: [(String, Int64)] = []
     let cut = src.utf8.count
     for e in try list(src) {
@@ -159,15 +180,18 @@ func clone(_ src: String, to dst: String, skipped: (String) -> Void) throws {
     for (copy, date) in folders.reversed() { setDate(copy, date) }
 }
 
-private func cloneData(_ src: String, _ dst: String, _ skipped: (String) -> Void) throws {
-    if clonefile(src, dst, UInt32(CLONE_NOFOLLOW)) == 0 { return }
-    let code = errno
-    if [ENOSPC, EDQUOT, EXDEV, EEXIST].contains(code) { throw Failure(code, dst) }
-    if code == ENOENT && lookup(src) == nil { return }  // vanished meanwhile
+private func cloneData(_ src: String, _ dst: String, _ libraries: Set<String>, _ around: Set<String>, _ skipped: (String) -> Void) throws {
+    if libraries.contains(src) { return }
+    if !around.contains(src) {
+        if clonefile(src, dst, UInt32(CLONE_NOFOLLOW)) == 0 { return }
+        let code = errno
+        if [ENOSPC, EDQUOT, EXDEV, EEXIST].contains(code) { throw Failure(code, dst) }
+    }
+    if lookup(src) == nil { return }  // vanished meanwhile
     guard let e = lookup(src), e.isDir, let names = try? FileManager.default.contentsOfDirectory(atPath: src) else { skipped(src); return }
     // One bad file makes clonefile refuse the whole folder: go one level down so only that file is lost.
     guard mkdir(dst, 0o700) == 0 else { throw Failure(errno, dst) }
-    for name in names { try cloneData(src + "/" + name, dst + "/" + name, skipped) }
+    for name in names { try cloneData(src + "/" + name, dst + "/" + name, libraries, around, skipped) }
     copyMetadata(from: src, to: dst)
 }
 
@@ -213,7 +237,7 @@ func moveItem(_ a: String, _ b: String, swap: Bool = false) throws {
 
 /// Deletes one of the app's own stored copies, including locked or read-only files in it.
 func destroyStored(_ path: String) throws {
-    for e in try list(path) {
+    for e in try list(path, complete: true) {
         if e.flags & 0xFFFF != 0 { lchflags(e.path, 0) }
         if e.isDir { chmod(e.path, 0o700) }
     }

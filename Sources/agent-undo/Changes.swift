@@ -74,6 +74,7 @@ func headline(_ rows: [Change]) -> String {
 private func difference(_ x: Entry, _ a: Tree, _ y: Entry, _ b: Tree) -> String? {
     if x.type != y.type { return "replaced by a different kind of item" }
     if x.ino == y.ino && x.ctime == y.ctime && x.size == y.size { return nil }  // macOS bumps ctime on every change
+    if x.cloudOnly || y.cloudOnly { return x.size == y.size && x.mtime == y.mtime ? nil : "" }  // moved to or from iCloud is no edit
     let p = a.content(x.path), q = b.content(y.path)
     if x.type == S_IFREG && (x.size != y.size || !sameContent(p, q)) { return "" }
     if x.type == S_IFLNK && (try? FileManager.default.destinationOfSymbolicLink(atPath: p)) != (try? FileManager.default.destinationOfSymbolicLink(atPath: q)) { return "link points elsewhere" }

@@ -11,6 +11,8 @@ struct Store {
         return Store(root: try resolve(raw))
     }
     var sessions: String { root + "/sessions.noindex" }
+    var undos: String { root + "/undos.noindex" }              // restores made from the automatic history
+    var checkpoints: String { root + "/checkpoints.noindex" }  // the automatic history itself
     private var reserve: String { root + "/reserve" }
 
     /// Only one change at a time, across the window and the command line.
@@ -21,7 +23,17 @@ struct Store {
         var tries = 60
         while flock(fd, LOCK_EX | LOCK_NB) != 0, tries > 0 { usleep(50_000); tries -= 1 }
         guard tries > 0 else { throw Failure("Agent Undo is already busy in another window. Try again when it finishes.") }
+        setOpen(true)
+        defer { setOpen(false) }
         return try body()
+    }
+
+    /// The copies are closed to everyone, including us, except while we use them: an agent that runs `rm -rf` on the whole
+    /// home folder then cannot take them along. This stops accidents, not someone who changes the permissions on purpose.
+    private func setOpen(_ open: Bool) {
+        for d in [sessions, undos, checkpoints] where lookup(d) != nil {
+            if chmod(d, open ? 0o700 : 0) != 0, open, errno == ENOSPC { unlink(reserve); chmod(d, 0o700) }
+        }
     }
 
     /// A little disk space kept aside so that a restore still works when the disk is full.
@@ -31,6 +43,34 @@ struct Store {
         FileManager.default.createFile(atPath: reserve, contents: Data(count: size))
     }
     func releaseReserveIfLow() { if freeSpace(root) < 32 << 20 { unlink(reserve) } }
+
+    /// Real paths of the chosen folders, without duplicates, or an explanation why one cannot be protected.
+    func validated(_ paths: [String]) throws -> [String] {
+        var folders: [String] = []
+        for path in try paths.map(resolve).sorted(by: { $0.utf8.count < $1.utf8.count }) where !folders.contains(where: { isInside(path, $0) }) {
+            guard lookup(path)?.isDir == true else { throw Failure("\(pretty(path)) is not a folder.") }
+            if isInside(root, path) { throw Failure("\(pretty(path)) contains Agent Undo's own storage. Choose the folders inside it that matter, such as Documents.") }
+            if isInside(path, root) { throw Failure("That is Agent Undo's own storage.") }
+            var a = stat(), b = stat()
+            lstat(path, &a); lstat(root, &b)
+            guard a.st_dev == b.st_dev else { throw Failure("\(pretty(path)) is on a different disk from Agent Undo's storage (\(pretty(root))), so it cannot be protected without copying everything.") }
+            folders.append(path)
+        }
+        guard !folders.isEmpty else { throw Failure("Choose at least one folder.") }
+        return folders
+    }
+
+    /// Clones `folders` into the new folder `base`. `entries` is listed before cloning: anything edited in between then has a
+    /// newer date than the list and gets compared byte by byte. Returns what could not be read.
+    func capture(_ folders: [String], _ entries: [Entry], into base: String, spare: Int64 = 0) throws -> [String] {
+        let need = Int64(entries.count) * 1024 + spare
+        guard freeSpace(root) > need else { throw Failure("Not enough free disk space: Agent Undo needs about \(max(need >> 20, 1)) MB to protect \(entries.count) items.") }
+        guard mkdir(base, 0o700) == 0 else { throw Failure(errno, base) }
+        var skipped: [String] = []
+        for (i, folder) in folders.enumerated() where lookup(folder) != nil { try clone(folder, to: "\(base)/\(i)") { skipped.append($0) } }
+        try Data(entries.map(\.line).joined(separator: "\0").utf8).write(to: URL(fileURLWithPath: base + "/list"))
+        return skipped
+    }
 
     func all() -> [Session] {
         let ids = (try? FileManager.default.contentsOfDirectory(atPath: sessions)) ?? []
@@ -42,6 +82,32 @@ struct Store {
         }
         return s
     }
+}
+
+extension Tree {
+    static func load(_ base: String, _ folders: [String]) throws -> Tree {
+        guard let data = FileManager.default.contents(atPath: base + "/list") else { throw Failure("The stored copy is damaged: \(base)/list is missing.") }
+        var entries = String(decoding: data, as: UTF8.self).split(separator: "\0").compactMap(Entry.init(line:))
+        // Copies made before libraries were left out still list them.
+        let libraries = entries.filter { $0.isDir && !folders.contains($0.path) && ["node_modules", ".venv", "venv"].contains(lastName($0.path)) }.map(\.path)
+        if !libraries.isEmpty {
+            let python = Set(entries.lazy.filter { $0.path.hasSuffix("/pyvenv.cfg") }.map { parent($0.path) })
+            var skip: String?
+            let left = Set(libraries.filter { lastName($0) == "node_modules" || python.contains($0) })
+            entries.removeAll { e in
+                if let s = skip, isInside(e.path, s) { return true }
+                skip = left.contains(e.path) ? e.path : nil
+                return skip != nil
+            }
+        }
+        return Tree(entries, stored: folders.enumerated().map { ($1, "\(base)/\($0)") })
+    }
+}
+
+func newID(_ date: Date = Date()) -> String {
+    let format = DateFormatter()
+    format.locale = Locale(identifier: "en_US_POSIX"); format.dateFormat = "yyyyMMdd-HHmmss-SSS"
+    return format.string(from: date)
 }
 
 /// Real path without symlinks; the last parts may no longer exist (a deleted file).
@@ -66,44 +132,34 @@ final class Session {
         var skipped: [String] = []   // could not be read, so there is no copy of these
         var cloudOnly = 0
         var files = 0
+        var before: String?, after: String?   // set when the two states are checkpoints of the automatic history
     }
     let store: Store
     var info: Info
-    var dir: String { store.sessions + "/" + info.id }
+    var dir: String { (info.before == nil ? store.sessions : store.undos) + "/" + info.id }
 
     init?(store: Store, id: String) {
         guard let data = FileManager.default.contents(atPath: store.sessions + "/" + id + "/session.json"),
               let info = try? JSONDecoder().decode(Info.self, from: data) else { return nil }
         (self.store, self.info) = (store, info)
     }
-    private init(store: Store, info: Info) { (self.store, self.info) = (store, info) }
+    init(store: Store, info: Info) { (self.store, self.info) = (store, info) }
     private func save() throws { try JSONEncoder().encode(info).write(to: URL(fileURLWithPath: dir + "/session.json"), options: .atomic) }
 
     static func start(_ store: Store, _ paths: [String]) throws -> Session {
         if let open = store.all().last, open.info.stopped == nil { throw Failure("Already protecting \(open.info.folders.map(pretty).joined(separator: ", ")). Stop that first.") }
-        var folders: [String] = []
-        for path in try paths.map(resolve).sorted(by: { $0.utf8.count < $1.utf8.count }) where !folders.contains(where: { isInside(path, $0) }) {
-            guard lookup(path)?.isDir == true else { throw Failure("\(pretty(path)) is not a folder.") }
-            if isInside(store.root, path) { throw Failure("\(pretty(path)) contains Agent Undo's own storage. Choose the folders inside it that matter, such as Documents.") }
-            if isInside(path, store.root) { throw Failure("That is Agent Undo's own storage.") }
-            var a = stat(), b = stat()
-            lstat(path, &a); lstat(store.root, &b)
-            guard a.st_dev == b.st_dev else { throw Failure("\(pretty(path)) is on a different disk from Agent Undo's storage (\(pretty(store.root))), so it cannot be protected without copying everything.") }
-            folders.append(path)
-        }
-        guard !folders.isEmpty else { throw Failure("Choose at least one folder.") }
+        let folders = try store.validated(paths)
         // Leftovers of a start that was interrupted before it finished.
         for id in (try? FileManager.default.contentsOfDirectory(atPath: store.sessions)) ?? [] where Session(store: store, id: id) == nil { try destroyStored(store.sessions + "/" + id) }
 
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX"); format.dateFormat = "yyyyMMdd-HHmmss-SSS"
-        let session = Session(store: store, info: Info(id: format.string(from: Date()), folders: folders, started: Date()))
+        let session = Session(store: store, info: Info(id: newID(), folders: folders, started: Date()))
         store.fillReserve()
         guard mkdir(session.dir, 0o700) == 0 else { throw Failure(errno, session.dir) }
         do {
-            let entries = try session.capture("before")
+            let entries = try session.info.folders.flatMap { try list($0) }
+            session.info.skipped = try store.capture(folders, entries, into: session.dir + "/before", spare: 32 << 20)
             session.info.files = entries.lazy.filter { !$0.isDir }.count
-            session.info.cloudOnly = entries.lazy.filter { $0.flags & UInt32(SF_DATALESS) != 0 }.count
+            session.info.cloudOnly = entries.lazy.filter { $0.cloudOnly }.count
             try session.save()
         } catch { try? destroyStored(session.dir); throw error }
         return session
@@ -113,7 +169,7 @@ final class Session {
         guard info.stopped == nil else { return }
         store.releaseReserveIfLow()
         try destroyStored(dir + "/after")
-        do { _ = try capture("after") } catch { try? destroyStored(dir + "/after"); throw error }
+        do { _ = try store.capture(info.folders, info.folders.flatMap { try list($0) }, into: dir + "/after") } catch { try? destroyStored(dir + "/after"); throw error }
         info.stopped = Date()
         try save()
     }
@@ -123,24 +179,17 @@ final class Session {
         try destroyStored(dir)
     }
 
-    /// Lists first, clones second: anything edited in between shows a newer date than the list and is then compared byte by byte.
-    private func capture(_ name: String) throws -> [Entry] {
-        let base = dir + "/" + name
-        guard mkdir(base, 0o700) == 0 else { throw Failure(errno, base) }
-        var skipped: [String] = []
-        let entries = try info.folders.flatMap { try list($0) }
-        let need = Int64(entries.count) * 1024 + (name == "before" ? 32 << 20 : 0)
-        guard freeSpace(base) > need else { throw Failure("Not enough free disk space: Agent Undo needs about \(need >> 20) MB to protect \(entries.count) items.") }
-        for (i, folder) in info.folders.enumerated() where lookup(folder) != nil { try clone(folder, to: "\(base)/\(i)") { skipped.append($0) } }
-        try Data(entries.map(\.line).joined(separator: "\0").utf8).write(to: URL(fileURLWithPath: base + "/list"))
-        if name == "before" { info.skipped = skipped }
-        return entries
-    }
-
     func tree(_ name: String) throws -> Tree {
-        guard let data = FileManager.default.contents(atPath: "\(dir)/\(name)/list") else { throw Failure("The stored copy is damaged: \(dir)/\(name)/list is missing.") }
-        let entries = String(decoding: data, as: UTF8.self).split(separator: "\0").compactMap(Entry.init(line:))
-        return Tree(entries, stored: info.folders.enumerated().map { ($1, "\(dir)/\(name)/\($0)") })
+        try Tree.load((name == "before" ? info.before : info.after) ?? "\(dir)/\(name)", info.folders)
+    }
+    /// Copies the version from before to the new folder `folder`, so that it can be looked at while the storage is closed again.
+    func oldVersion(of c: Change, into folder: String) throws -> [String] {
+        let before = try tree("before"), path = c.from ?? c.path, stored = before.content(path)
+        guard before[path] != nil, lookup(stored) != nil else { throw Failure("There is no older version of \(lastName(path)).") }
+        guard mkdir(folder, 0o700) == 0 else { throw Failure(errno, folder) }
+        let copy = folder + "/" + lastName(path)
+        try clone(stored, to: copy) { _ in }
+        return before.inside(path).lazy.filter { !$0.isDir }.prefix(200).map { copy + $0.path.dropFirst(path.count) }
     }
     func live() throws -> Tree { Tree(try info.folders.flatMap { try list($0) }) }
 }
