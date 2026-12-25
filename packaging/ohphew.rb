@@ -2,8 +2,8 @@
 class Ohphew < Formula
   desc "Undo button for when AI agents wipe your folders"
   homepage "https://github.com/koryudev/ohphew"
-  url "https://github.com/koryudev/ohphew/archive/refs/tags/v0.5.0.tar.gz"
-  sha256 "703f24000ff7cdfa34a5e4789d6b1459e8a206d701c932e04093e24ee50fccc2"
+  url "https://github.com/koryudev/ohphew/archive/refs/tags/v0.5.1.tar.gz"
+  sha256 "6510be0c0e7b8bdf4dd83ff01b24a8d4184d0c7b52120b4f78fa33eec34c8ce2"
   license "MIT"
 
   depends_on macos: :ventura
