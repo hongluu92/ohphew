@@ -11,6 +11,7 @@ final class Watcher: @unchecked Sendable {
     private var seen = Set<String>(), weight = 0, lastNew = Date(), many: Date?, manyNotBefore = Date.distantPast
     private var several: Date?                                   // when the third different file changed: more than a log file
     private var burst: (id: String, start: Date, last: Date)?   // the checkpoint made early during the current accident
+    private var leftOut: [String] = []
     private let quiet: Double
     /// Called on the watcher's queue: a new moment, or nil plus a problem to show (nil, nil when a problem is over).
     var report: (Checkpoint?, String?) -> Void = { _, _ in }
@@ -28,9 +29,10 @@ final class Watcher: @unchecked Sendable {
         }
         let history = try History(store)
         if history.config.folders.isEmpty { try store.locked { try history.recoverConfig() } }
-        let folders = history.config.folders
+        let folders = history.config.folders, out = history.config.leftOut ?? []
         queue.sync {
             stopStream()
+            leftOut = out
             guard !folders.isEmpty else { return }
             var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
             let flags = kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagNoDefer
@@ -57,7 +59,7 @@ final class Watcher: @unchecked Sendable {
 
     private func noticed(_ paths: [String], _ flags: UnsafeBufferPointer<FSEventStreamEventFlags>) {
         let now = Date()
-        for (p, f) in zip(paths, flags) where !p.hasSuffix("/" + ignoredName) && !p.contains("/node_modules/") {
+        for (p, f) in zip(paths, flags) where !p.hasSuffix("/" + ignoredName) && !p.contains("/node_modules/") && !leftOut.contains(where: { isInside(p, $0) }) {
             if first == nil { first = now; agents = [] }
             last = now
             if f & UInt32(kFSEventStreamEventFlagMustScanSubDirs) != 0 { weight += 20; lastNew = now }

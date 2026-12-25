@@ -29,6 +29,24 @@ struct AlarmView: View {
     }
 }
 
+/// Asked after "It Was Me" for the same folder a second time.
+struct StopView: View {
+    let folder: String, stop: () -> Void, keep: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "shield.slash").font(.system(size: 28)).foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(Model.stopQuestion(folder)).font(.headline).fixedSize(horizontal: false, vertical: true)
+                    Text(pretty(folder)).font(.callout).quiet().lineLimit(1).truncationMode(.middle)
+                }
+            }
+            Text(Model.stopMeaning).font(.callout).fixedSize(horizontal: false, vertical: true)
+            HStack { Spacer(); Button("Stop Protecting", action: stop); Button("Keep Protecting", action: keep) }
+        }.padding(16).frame(width: 360).ignoresSafeArea()
+    }
+}
+
 extension Checkpoint {
     /// "from 14:02 to 14:05"; with seconds when that is the same minute.
     var span: String {

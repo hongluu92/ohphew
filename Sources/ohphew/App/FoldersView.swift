@@ -21,10 +21,19 @@ struct FoldersView: View {
                             .help(model.config.folders.count == 1 ? "At least one folder is needed. To stop for a while, use Pause." : "Stop protecting this folder. The files stay where they are.")
                             .accessibilityLabel("Stop protecting \(lastName(f))")
                     }.padding(.horizontal, 12).padding(.vertical, 8)
+                    ForEach(model.leftOut.filter { isInside($0, f) }, id: \.self) { p in
+                        HStack(spacing: 8) {
+                            Image(systemName: "shield.slash").foregroundStyle(.orange)
+                            Text("Not protected: \(shortened(p, [f]))").font(.callout).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Button("Protect Again") { model.protectAgain(p) }.controlSize(.small).disabled(model.changing).accessibilityLabel("Protect \(lastName(p)) again")
+                        }.padding(.leading, 42).padding(.trailing, 12).padding(.bottom, 8).help(pretty(p))
+                    }
                 }
             }.background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
             HStack {
                 Button { model.chooseFolders() } label: { Label("Add Folder…", systemImage: "plus") }
+                Button("Leave Out a Subfolder…") { model.chooseLeftOut() }.help("For files that do not matter or that you delete all the time, such as build output")
                 if model.changing { ProgressView().controlSize(.small); Text("Saving…").quiet() }
             }.disabled(model.changing)
             if !model.suggestions.isEmpty {

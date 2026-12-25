@@ -31,7 +31,7 @@ struct TimelineView: View {
                 Spacer()
                 if model.restored[m.id] == nil, m.alarming { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red).accessibilityLabel(m.manyDeleted ? "Many files deleted" : "Many files overwritten") }
             }
-            Text(model.time(m, day: false) + (m.byUndo ? " · you restored" : "")).font(.callout).quiet()
+            Text(model.time(m, day: false) + (m.byUndo ? " · you restored" : m.whilePaused == true ? " · while paused" : "")).font(.callout).quiet()
             Text(m.names.joined(separator: ", ")).font(.caption).quiet().lineLimit(1)
             if let all = model.restored[m.id] {
                 HStack(spacing: 4) { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green); Text(all ? "Restored" : "Partly restored").quiet() }.font(.caption)

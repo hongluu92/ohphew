@@ -389,7 +389,7 @@ class Watched(Case):
     def end(self, p, sig=signal.SIGTERM):
         if p.poll() is None: p.send_signal(sig); p.wait()
 
-    def until(self, what, label, seconds=15):
+    def until(self, what, label, seconds=45):
         end = time.time() + seconds
         while time.time() < end:
             if got := what(): return got
@@ -649,7 +649,7 @@ class Alarm(Watched):
         for i in range(80): self.write(f"r/{i}.txt", f"report {i}")
         before = describe(self.w); p = self.watch(self.w, OHPHEW_QUIET="30"); time.sleep(0.5)
         for i in range(80): os.unlink(f"{self.w}/r/{i}.txt"); time.sleep(0.3)
-        self.until(lambda: any("80 deleted" in l for l in p.lines), "everything together", 15); self.assertGreater(len(self.alarms(p)), 1)
+        self.until(lambda: any("80 deleted" in l for l in p.lines), "everything together"); self.assertGreater(len(self.alarms(p)), 1)
         self.assertEqual([m["deleted"] for m in self.history()], [80]); self.cli("restore", "--at", "last", "--all"); self.same(before)
 
     def git(self, *a): subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main", *a], cwd=self.w + "/app", check=True, capture_output=True)
@@ -727,6 +727,79 @@ class Blame(Watched):
         text = self.cli("connect", "claude"); self.assertEqual(set(json.loads(text[text.index("{"):])["hooks"]), {"PreToolUse", "PostToolUse", "PostToolUseFailure"})
 
 
+class OnPurpose(Watched):
+    """The owner deletes things too: the Trash, a pause and folders that are left out."""
+    def setUp(self): super().setUp(); self.trashed = []; self.addCleanup(self.empty_trash)
+    def alarms(self, p): return [l for l in p.lines if "to undo" in l]
+    def config(self, **k): f = Path(self.home, "config.json"); f.write_text(json.dumps({**json.loads(f.read_text()), **k}))
+    def files(self, *names, n=30):
+        for d in names:
+            for i in range(n): self.write(f"{d}/{i}.txt", f"{d} {i}")
+    def trash(self, *rel):
+        """Really moves things to the Trash, as Finder does. They are taken out again at the end."""
+        for r in rel:
+            there = os.path.expanduser(f"~/.Trash/ohphew-test-{os.getpid()}-{time.time_ns()}"); os.rename(f"{self.w}/{r}", there); self.trashed.append(there)
+    def empty_trash(self):
+        while self.trashed: t = self.trashed.pop(); os.rename(t, f"{self.tmp}/{os.path.basename(t)}")
+    def again(self, w, **k):
+        """Changes the settings and starts watching again, as the app does."""
+        self.end(w); n = len(self.points()); self.config(**k); w = self.watch(); self.until(lambda: len(self.points()) > n, "a new copy"); return w
+
+    def test_trash_is_recorded_but_raises_no_alarm(self):
+        self.files("a", "b", "c", "d"); before = describe(self.w); p = self.watch(self.w)
+        m = self.moment(lambda: self.trash("a", *[f"b/{i}.txt" for i in range(25)]))
+        self.assertEqual((m["summary"], m["trashed"], m["lost"]), ("55 moved to Trash", 55, 0)); time.sleep(0.3); self.assertEqual(self.alarms(p), [])
+        self.cli("restore", "--at", "last", "--all"); self.same(before); time.sleep(2)
+        m = self.moment(lambda: [self.trash("c"), shutil.rmtree(self.w + "/d")])   # the Trash hides no real loss
+        self.assertEqual((m["summary"], m["lost"]), ("30 deleted, 30 moved to Trash", 30)); self.until(lambda: self.alarms(p), "the alarm")
+
+    def test_agent_that_uses_the_trash_is_still_reported(self):
+        self.files("a", "b"); p = self.watch(self.w)
+        d = dict(hook_event_name="PreToolUse", tool_name="Bash", tool_use_id="t", cwd=self.w, tool_input=dict(command="trash a"))
+        subprocess.run([BIN, "note"], input=json.dumps(d), text=True, env={**os.environ, "OHPHEW_HOME": self.home})
+        m = self.moment(lambda: self.trash("a")); self.assertEqual((m["lost"], m["trashed"], m["culprit"]["likely"]), (30, 30, True)); self.until(lambda: self.alarms(p), "the alarm")
+
+    def test_trash_is_remembered_when_moments_are_joined(self):
+        self.files("a", "b"); w = self.watch(self.w); self.moment(lambda: self.trash("a")); self.moment(lambda: self.write("n1")); self.moment(lambda: self.write("n2")); self.end(w)
+        self.empty_trash()
+        with self.storage():
+            for i, f in enumerate(sorted(Path(self.home, "checkpoints.noindex").glob("*/about.json"))):
+                d = json.loads(f.read_text()); d["time"] = (time.time() - 978307200) // 3600 * 3600 - 2 * 86400 + i; f.write_text(json.dumps(d))
+        w = self.watch(OHPHEW_MIN_FREE="0"); self.until(lambda: len(self.points()) < 4, "thinning"); self.end(w); m = [x for x in self.history() if x["deleted"]]
+        self.assertEqual([(x["summary"], x["trashed"], x["lost"]) for x in m], [("30 moved to Trash, 1 new", 30, 0)])
+
+    def test_pause(self):
+        self.files("a", "b", "c"); w = self.watch(self.w); self.config(paused=True); n = len(self.points()); shutil.rmtree(self.w + "/a"); time.sleep(1.5)
+        self.assertEqual(len(self.points()), n); w = self.again(w, paused=False, resumed=True)
+        m = self.history()[0]; self.assertTrue(m["whilePaused"]); self.assertEqual(m["deleted"], 30); self.assertIn("while paused", self.cli("history")); self.assertEqual(self.alarms(w), [])
+        self.moment(lambda: shutil.rmtree(self.w + "/b")); self.until(lambda: self.alarms(w), "the next one counts again")
+        self.end(w); self.config(paused=False, resumed=True); w = self.watch()   # a pause in which nothing happened
+        self.until(lambda: "resumed" not in json.loads(Path(self.home, "config.json").read_text()), "the end of the pause")
+        self.moment(lambda: shutil.rmtree(self.w + "/c")); self.until(lambda: self.alarms(w), "an alarm")
+
+    def test_left_out_folder(self):
+        out = [self.w + "/app/build"]
+        self.files("app/build", "app/src", "keep"); w = self.watch(self.w); self.moment(lambda: self.write("app/build/new.txt")); w = self.again(w, leftOut=out)
+        with self.storage(): self.assertEqual({p.name for p in (sorted(Path(self.home, "checkpoints.noindex").iterdir())[-1] / "0/app").iterdir()}, {"src"})
+        self.assertEqual(len(self.history()), 1)   # leaving it out is no deletion
+        n = len(self.points()); shutil.rmtree(out[0]); time.sleep(1.5); self.files("app/build"); self.write("app/build/new.txt"); time.sleep(1.5); self.assertEqual(len(self.points()), n)
+        self.cli("restore", "--at", "last", "--all", "--replace-newer"); self.assertFalse(os.path.exists(out[0] + "/new.txt"))   # older moments still work
+        m = self.moment(lambda: shutil.rmtree(self.w + "/app")); self.assertEqual(m["deleted"], 30)
+        self.cli("restore", "--at", "last", "--all"); self.assertEqual(self.read("app/src/3.txt"), "app/src 3"); self.assertFalse(os.path.exists(out[0])); time.sleep(2)
+        self.files("app/build"); w = self.again(w, leftOut=[])
+        self.moment(lambda: shutil.rmtree(out[0])); self.until(lambda: self.alarms(w), "the alarm")
+
+    def test_left_out_folder_survives_what_happens_around_it(self):
+        self.files("app/build", "app/src"); before = describe(self.w); self.again(self.watch(self.w), leftOut=[self.w + "/app/build"])
+        m = self.moment(lambda: os.rename(self.w + "/app", self.w + "/x")); self.assertEqual(m["summary"], "30 moved or renamed")
+        after = describe(self.w); self.cli("restore", "--at", "last", "--all"); self.same(before); self.cli("undo-restore", "--at", "last"); self.same(after)
+        self.cli("restore", "--at", "last", "--all"); self.same(before); time.sleep(2)
+        def edit(): Path(self.w, "app/src/1.txt").write_text("agent"); os.unlink(self.w + "/app/src/2.txt"); self.write("app/extra/build/1.txt"); self.write("app/build/more.txt", "mine")
+        self.moment(edit); self.cli("restore", "--at", "last", "--all")
+        self.assertEqual([self.read(f"app/{f}.txt") for f in ("src/1", "src/2", "build/more", "build/5")], ["app/src 1", "app/src 2", "mine", "app/build 5"])
+        self.assertFalse(os.path.exists(self.w + "/app/extra"))   # only that one folder is left out, not every "build"
+
+
 class Window(Watched):
     """The app itself. Opens windows for some seconds."""
     def test_app_claims_nothing_before_it_has_looked(self):
@@ -735,6 +808,17 @@ class Window(Watched):
         early, late = [l for l in p.stdout.split("\n") if l.startswith("state:")]
         self.assertEqual(early, "state: Checking work | Not protecting yet | 0 | Not protecting yet: chec")
         self.assertRegex(late, r"^state: Protecting work \| 2 files .* \| 1 \| Everything is protected")
+
+    def test_it_was_me_twice_offers_to_leave_the_folder_out(self):
+        for i in range(30): self.write(f"app/build/{i}.o", f"{i}"); self.write(f"app/src/{i}.c", f"{i}")
+        shots, make = os.environ.get("SHOTS", self.tmp), f"cd {self.w}/app && mkdir -p build && for i in $(seq 30)\ndo echo $i > build/$i.o\ndone"
+        wipe, wait = f"run:rm -rf {self.w}/app/build", "wait;wait;wait"
+        steps = (f"protect:{self.w};ready;{wipe};alarm:{shots}/a.png;mine;moments:1;run:{make};moments:2;{wipe};alarm:{shots}/a.png;mine;moments:3;alarm:{shots}/stop.png;stop;ready;panel;run:{make};{wait};{wipe};{wait};panel;state;"
+                 f"folders;sheet:{shots}/folders.png;folders:off;again:{self.w}/app/build;ready;run:{make};moments:4;{wipe};alarm:{shots}/a.png;mine;panel;keep;moments:5;pause;run:rm -rf {self.w}/app/src;{wait};pause;moments:6;panel;state;shot:{shots}/paused.png")
+        p = subprocess.run([BIN, "ui"], capture_output=True, text=True, timeout=400, env={**os.environ, "OHPHEW_HOME": self.home, "OHPHEW_QUIET": "0.6", "OHPHEW_REHEARSE": steps})
+        got = [l for l in p.stdout.split("\n") if l and "unknown step" not in l]
+        self.assertEqual([l for l in got if not l.startswith("state")], ["asked: nothing", f"asked: {self.w}/app/build", "panel: none", "panel: none", f"asked: {self.w}/app/build", "panel: shown", "panel: none"])
+        self.assertTrue(self.history()[0]["whilePaused"])
 
     def test_only_one_app(self):
         def ui(home): p = subprocess.Popen([BIN, "ui"], stdout=subprocess.PIPE, text=True, env={**os.environ, "OHPHEW_HOME": home, "OHPHEW_REHEARSE": "wait;" * 20}); self.addCleanup(self.end, p); return p

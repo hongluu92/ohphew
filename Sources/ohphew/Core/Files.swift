@@ -57,9 +57,27 @@ func isLibrary(_ path: String) -> Bool {
     return name == "node_modules" || (name == ".venv" || name == "venv") && lookup(path + "/pyvenv.cfg") != nil
 }
 
+/// Folders inside the protected ones that someone chose to leave out. Known by path, so that a build folder that is deleted and
+/// made again stays left out; and by number, so that it still is when the folder around it gets another name.
+struct Skip: Codable {
+    var paths: [String] = [], ids: [UInt64] = []
+    func has(_ path: String, _ id: UInt64) -> Bool {
+        !paths.isEmpty && (paths.contains(path) || ids.contains(id) && paths.contains { lastName($0) == lastName(path) })
+    }
+    /// The same folders with the numbers they have now; one that is gone keeps those it had.
+    func updated() -> Skip { Skip(paths: paths, ids: Array(Set(ids + paths.compactMap { lookup($0)?.ino })).sorted()) }
+}
+
+/// Where the item with this number is now, even in the Trash, which apps may not list. APFS never uses a number twice.
+func place(of id: UInt64, on volume: inout fsid_t) -> String? {
+    var b = [CChar](repeating: 0, count: 4096)
+    return fsgetpath(&b, b.count, &volume, id) > 0 ? String(cString: b) : nil
+}
+func volume(_ path: String) -> fsid_t { var s = statfs(); statfs(path, &s); return s.f_fsid }
+
 /// Everything under `root` (parents before children). Empty if root does not exist. Libraries are left out and handed to
 /// `library` instead; `complete` lists them too.
-func list(_ root: String, complete: Bool = false, library: (String) -> Void = { _ in }) throws -> [Entry] {
+func list(_ root: String, skip: Skip = Skip(), complete: Bool = false, library: (String) -> Void = { _ in }) throws -> [Entry] {
     guard lookup(root) != nil else { return [] }
     var out: [Entry] = []
     let arg = strdup(root); defer { free(arg) }
@@ -80,7 +98,7 @@ func list(_ root: String, complete: Bool = false, library: (String) -> Void = { 
         if device == nil { device = st.st_dev }
         if st.st_dev != device { throw Failure("\(pretty(path)) is on another disk. Protect it separately.") }
         if path.hasSuffix("/" + ignoredName) { continue }
-        if !complete, info == FTS_D, path != root, isLibrary(path) { fts_set(walk, e, FTS_SKIP); library(path); continue }
+        if !complete, info == FTS_D, path != root, skip.has(path, UInt64(st.st_ino)) || isLibrary(path) { fts_set(walk, e, FTS_SKIP); library(path); continue }
         out.append(Entry(path, st))
     }
     return out
@@ -97,7 +115,7 @@ func fingerprint(_ items: ArraySlice<Entry>) -> String {
     }
     return h.finalize().prefix(12).map { String(format: "%02x", $0) }.joined()
 }
-func fingerprint(_ path: String) throws -> String { fingerprint(try list(path)[...]) }
+func fingerprint(_ path: String, _ skip: Skip = Skip()) throws -> String { fingerprint(try list(path, skip: skip)[...]) }
 
 // MARK: Metadata
 
@@ -160,15 +178,15 @@ func neverDownloadFromCloud() { setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALE
 
 /// Copy-on-write copy of a file or folder: no file data is duplicated. clonefile() alone drops access lists, setuid bits
 /// and folder dates, so those are repaired afterwards. Files that cannot be read are skipped and reported.
-func clone(_ src: String, to dst: String, skipped: (String) -> Void) throws {
+func clone(_ src: String, to dst: String, skip: Skip = Skip(), skipped: (String) -> Void) throws {
     // A folder with a library somewhere inside is rebuilt level by level, everything else is cloned in one go.
     var libraries = Set<String>(), around = Set<String>()
-    _ = try list(src) { libraries.insert($0) }
+    _ = try list(src, skip: skip) { libraries.insert($0) }
     for l in libraries { var p = parent(l); while isInside(p, src), around.insert(p).inserted { p = parent(p) } }
     try cloneData(src, dst, libraries, around, skipped)
     var folders: [(String, Int64)] = []
     let cut = src.utf8.count
-    for e in try list(src) {
+    for e in try list(src, skip: skip) {
         let copy = dst + String(decoding: e.path.utf8.dropFirst(cut), as: UTF8.self)
         if e.isDir { folders.append((copy, e.mtime)) }
         if e.mode & (S_ISUID | S_ISGID) != 0 { lchmod(copy, e.mode & 0o7777) }

@@ -34,6 +34,7 @@ struct Report: Codable {
 /// One restore (or one undo of a restore), kept in its own folder: plan.json, journal, report.json and the displaced items.
 final class Transaction {
     let session: Session, dir: String
+    private var skip = Skip()
     init(_ session: Session, _ dir: String) { (self.session, self.dir) = (session, dir) }
 
     static func all(_ s: Session) -> [Transaction] {
@@ -51,7 +52,7 @@ final class Transaction {
     var report: Report? { FileManager.default.contents(atPath: dir + "/report.json").flatMap { try? JSONDecoder().decode(Report.self, from: $0) } }
     var undone: Bool { lookup(dir + "/undone") != nil }
     struct Plan: Codable {
-        var steps: [Step], report: Report, undoes: String? = nil
+        var steps: [Step], report: Report, undoes: String? = nil, skip: Skip? = nil
         var dates: [String: Int64] = [:]      // folder dates to set at the very end, since every step changes them
         var oldDates: [String: Int64] = [:]   // the same folders before this restore, for undoing it
     }
@@ -83,6 +84,7 @@ final class Transaction {
     func finish() throws -> Report {
         let plan = try plan()
         var report = plan.report
+        skip = plan.skip ?? Skip()
         let marks = marks()
         let journal = open(dir + "/journal", O_CREAT | O_WRONLY | O_APPEND, 0o600)
         guard journal >= 0 else { throw Failure(errno, dir) }
@@ -99,7 +101,7 @@ final class Transaction {
                 if !applied(step, mark) {
                     try prepare(step)
                     if let e = lookup(step.kind == .move || step.kind == .take ? step.path : step.item) {
-                        mark = Mark(ino: e.ino, print: step.kind == .put || step.kind == .swap ? try fingerprint(step.item) : step.expect)
+                        mark = Mark(ino: e.ino, print: step.kind == .put || step.kind == .swap ? try fingerprint(step.item, skip) : step.expect)
                     }
                     try log("S \(i) \(mark.ino) \(mark.print)")
                     hook(i, "staged")
@@ -164,7 +166,7 @@ final class Transaction {
             }
         }
     }
-    private func expectUnchanged(_ s: Step) throws { if try fingerprint(s.path) != s.expect { throw Failure(ECHILD, s.path) } }
+    private func expectUnchanged(_ s: Step) throws { if try fingerprint(s.path, skip) != s.expect { throw Failure(ECHILD, s.path) } }
 
     private func apply(_ s: Step) throws {
         switch s.kind {
@@ -180,8 +182,8 @@ final class Transaction {
     private func settled(_ s: Step) throws -> Bool {
         switch s.kind {
         case .put, .meta: return true
-        case .take, .swap: return try fingerprint(s.item) == s.expect
-        case .move: return try fingerprint(s.to!) == s.expect
+        case .take, .swap: return try fingerprint(s.item, skip) == s.expect
+        case .move: return try fingerprint(s.to!, skip) == s.expect
         }
     }
     private func revert(_ s: Step) throws {
@@ -227,7 +229,7 @@ extension Session {
     func undoRestore(replaceNewer: Bool = false) throws -> Report {
         _ = try recover()
         guard let last = Transaction.all(self).last(where: { !$0.undone && $0.report?.undoing == false }) else { throw Failure("There is no restore to undo.") }
-        let marks = last.marks()
+        let marks = last.marks(), skip = (try last.plan().skip ?? Skip()).updated()
         var steps: [Step] = []
         for (i, s) in try last.plan().steps.enumerated().reversed() where marks[i]?.done == true {
             var u = s
@@ -240,11 +242,11 @@ extension Session {
             case .move: (u.path, u.to) = (s.to!, s.path)
             case .meta: (u.source, u.item) = (s.item, s.item + ".undo")
             }
-            if replaceNewer, u.kind != .put, u.kind != .meta { u.expect = try fingerprint(u.path) }
+            if replaceNewer, u.kind != .put, u.kind != .meta { u.expect = try fingerprint(u.path, skip) }
             steps.append(u)
         }
         let t = try Transaction.create(self)
-        return try t.begin(.init(steps: steps, report: Report(undoing: true), undoes: last.dir, dates: try last.plan().oldDates))
+        return try t.begin(.init(steps: steps, report: Report(undoing: true), undoes: last.dir, skip: skip, dates: try last.plan().oldDates))
     }
 
     var canUndoRestore: Bool { Transaction.all(self).contains { !$0.undone && $0.report?.undoing == false && ($0.report?.files ?? 0) > 0 } }
@@ -369,6 +371,6 @@ extension Session {
             for (t, other) in [(r.before, r.live), (r.live, r.before)] { for e in t.entries where e.isDir && other[e.path]?.mtime != e.mtime { parents.insert(e.path) } }
         }
         func dates(_ t: Tree) -> [String: Int64] { Dictionary(uniqueKeysWithValues: parents.compactMap { p in t[p].flatMap { $0.isDir ? (p, $0.mtime) : nil } }) }
-        return .init(steps: steps, report: report, dates: dates(r.before), oldDates: dates(r.live))
+        return .init(steps: steps, report: report, skip: info.skip, dates: dates(r.before), oldDates: dates(r.live))
     }
 }

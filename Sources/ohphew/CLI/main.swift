@@ -125,7 +125,7 @@ func run(_ input: [String]) throws -> Int32 {
             if json { say(String(decoding: try JSONEncoder().encode(moments), as: UTF8.self)); break }
             if moments.isEmpty { say("Nothing has changed yet.") }
             for m in moments {
-                let who = m.byUndo ? "  (you restored)" : m.agents.isEmpty ? "" : "  (\(m.agents.joined(separator: ", ")) running)"
+                let who = m.byUndo ? "  (you restored)" : m.whilePaused == true ? "  (while paused)" : m.agents.isEmpty ? "" : "  (\(m.agents.joined(separator: ", ")) running)"
                 say("\(m.id)  \(m.summary): \(m.names.joined(separator: ", "))\(who)\(restored[m.id].map { $0 ? "  ✓ restored" : "  ✓ partly restored" } ?? "")")
                 if let c = m.culprit { say("    \(c.words)") }
             }

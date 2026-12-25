@@ -63,10 +63,12 @@ func shortened(_ path: String, _ folders: [String]) -> String {
 }
 
 /// "7 files deleted, 1 edited, 2 moved or renamed, 3 new"
-func headline(_ rows: [Change]) -> String {
+func headline(_ rows: [Change], trashed: Int = 0) -> String {
     var n: [Change.Kind: Int] = [:]
     for r in rows where !r.isFolder || r.whole || r.kind == .edited { n[r.kind, default: 0] += r.files }
-    let parts = [(Change.Kind.deleted, "deleted"), (.edited, "edited"), (.moved, "moved or renamed"), (.created, "new")].compactMap { k, w in n[k].map { "\($0) \(w)" } }
+    if let d = n[.deleted], trashed > 0 { n[.deleted] = d > trashed ? d - trashed : nil }
+    var parts = [(Change.Kind.deleted, "deleted"), (.edited, "edited"), (.moved, "moved or renamed"), (.created, "new")].compactMap { k, w in n[k].map { "\($0) \(w)" } }
+    if trashed > 0 { parts.insert("\(trashed) moved to Trash", at: n[.deleted] == nil ? 0 : 1) }
     return parts.joined(separator: ", ")
 }
 

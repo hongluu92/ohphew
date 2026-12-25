@@ -61,14 +61,21 @@ struct Store {
         return folders
     }
 
+    /// The folders to leave out: only those inside protected ones. They need not exist, a build folder comes and goes.
+    func leftOut(_ paths: [String], of folders: [String]) throws -> [String] {
+        var out: [String] = []
+        for p in try paths.map(resolve).sorted(by: { $0.utf8.count < $1.utf8.count }) where folders.contains(where: { p != $0 && isInside(p, $0) }) && !out.contains(where: { isInside(p, $0) }) { out.append(p) }
+        return out
+    }
+
     /// Clones `folders` into the new folder `base`. `entries` is listed before cloning: anything edited in between then has a
     /// newer date than the list and gets compared byte by byte. Returns what could not be read.
-    func capture(_ folders: [String], _ entries: [Entry], into base: String, spare: Int64 = 0) throws -> [String] {
+    func capture(_ folders: [String], _ entries: [Entry], into base: String, skip: Skip = Skip(), spare: Int64 = 0) throws -> [String] {
         let need = Int64(entries.count) * 1024 + spare
         guard freeSpace(root) > need else { throw Failure("Not enough free disk space: OhPhew needs about \(max(need >> 20, 1)) MB to protect \(entries.count) items.") }
         guard mkdir(base, 0o700) == 0 else { throw Failure(errno, base) }
         var skipped: [String] = []
-        for (i, folder) in folders.enumerated() where lookup(folder) != nil { try clone(folder, to: "\(base)/\(i)") { skipped.append($0) } }
+        for (i, folder) in folders.enumerated() where lookup(folder) != nil { try clone(folder, to: "\(base)/\(i)", skip: skip) { skipped.append($0) } }
         try Data(entries.map(\.line).joined(separator: "\0").utf8).write(to: URL(fileURLWithPath: base + "/list"))
         return skipped
     }
@@ -133,6 +140,7 @@ final class Session {
         var skipped: [String] = []   // could not be read, so there is no copy of these
         var cloudOnly = 0
         var files = 0
+        var skip: Skip?              // folders that were left out on purpose
         var before: String?, after: String?   // set when the two states are checkpoints of the automatic history
     }
     let store: Store
@@ -192,7 +200,7 @@ final class Session {
         try clone(stored, to: copy) { _ in }
         return before.inside(path).lazy.filter { !$0.isDir }.prefix(200).map { copy + $0.path.dropFirst(path.count) }
     }
-    func live() throws -> Tree { Tree(try info.folders.flatMap { try list($0) }) }
+    func live() throws -> Tree { Tree(try info.folders.flatMap { try list($0, skip: info.skip ?? Skip()) }) }
 }
 
 /// What the agent's session changed, and how each of those things looks right now.

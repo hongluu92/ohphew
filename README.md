@@ -63,6 +63,7 @@ Everything from the last hour is kept, then one clone every 15 minutes for a day
 - **Puts things back exactly**: contents, dates, permissions, Finder tags and access lists.
 - **Leaves your newer work alone.** A file that you edited after the accident is not overwritten, unless you ask for it.
 - **Can undo the undo.** A restore deletes nothing, so it can be reversed too.
+- **Stays out of your way when it was you.** What you move to the Trash is recorded without a warning, and so is what you do while it is paused. [More](#deleting-things-yourself)
 - **Names the command that did it**, if you use Claude Code and [connect it](#which-agent-did-it).
 - **Remembers up to a week** of changes, by day. Look at an old version first, restore one file, or everything.
 - **Survives `rm -rf ~`.** Its copies are locked away while it is not using them.
@@ -80,8 +81,19 @@ No account, no admin password, no network access, no dependencies.
 - macOS does not say who made a change. With Claude Code connected, OhPhew makes a good guess; it is not proof. Your own edits from the same moment are listed too, and *Restore All* reverses them.
 - It protects only the folders you choose, on the same disk as its storage, and not your whole home folder. Sent mail, databases and online services are out of reach.
 - Work from the last moments before an accident may be missed: a copy is made about 20 seconds after changes settle, or every 5 minutes while they go on. Files that exist only in iCloud may not be protected.
+- An agent that uses the Trash raises no warning, unless it is Claude Code and connected. The files are in the Trash and in the history.
 - `node_modules` and Python's `.venv` are left out: install them again.
 - The space of deleted files is freed only when their moment leaves the history. Hard links come back as separate files.
+
+## Deleting things yourself
+
+Just delete them. There is nothing to switch off first.
+
+- **In Finder:** the files go to the Trash. OhPhew records it, so you can still change your mind, and raises no warning. If Claude Code is [connected](#which-agent-did-it) and seems to have done it, you are warned all the same.
+- **In Terminal:** `rm` looks the same whoever types it, so OhPhew asks. Click *It Was Me*.
+- **The same folder again and again**, such as build output: after the second *It Was Me*, OhPhew offers to stop protecting it. You can also right-click it in the list, or use *Leave Out a Subfolder…* under *Folders*. Files deleted there cannot be brought back. Copies made before that stay in the history for up to a week.
+
+Leaving a folder out works only in the app, not on the command line, so that an agent does not do it in passing.
 
 ## Which agent did it?
 

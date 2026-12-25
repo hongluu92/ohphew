@@ -71,6 +71,7 @@ import SwiftUI
     }
     /// The command behind the chosen moment. With several moments there is no single one.
     var culprit: Culprit? { selected.count == 1 ? moments.first { selected.contains($0.id) }?.culprit : nil }
+    var trashed: Int? { selected.count == 1 ? moments.first { selected.contains($0.id) }?.trashed : nil }
     /// The moments by day, newest first.
     var days: [(day: Date, moments: [Checkpoint])] {
         var out: [(day: Date, moments: [Checkpoint])] = []
@@ -150,29 +151,75 @@ import SwiftUI
     }
     func load(follow: Bool = false) { perform(nil, follow: follow) { _ in nil } }
 
-    /// Protects exactly these folders. What changed until now is recorded first, so that it can still be restored.
-    func protect(_ paths: [String]) {
+    /// Changes the settings and starts watching again. What changed until now is recorded first, so that it can still be restored.
+    private func configure(record: Bool = true, _ edit: @escaping @Sendable (Store, inout History.Config) throws -> Void) {
         guard !changing else { return }
         (changing, error) = (true, nil)
         let store = store
         Task {
-            let result: Result<Void, Error> = await Task.detached {
+            let result: Result<Checkpoint?, Error> = await Task.detached {
                 Result {
-                    let folders = try store.validated(paths), history = try History(store)
-                    guard folders != history.config.folders else { return }
-                    try store.locked(patience: 120) {  // a copy of a large folder may be under way
-                        _ = try? history.record()
-                        var c = history.config; c.folders = folders; try history.set(c)
+                    let history = try History(store)
+                    var wanted = history.config
+                    try edit(store, &wanted)
+                    guard wanted != history.config else { return nil }
+                    return try store.locked(patience: 120) {  // a copy of a large folder may be under way
+                        let made = record ? try? history.record() : nil
+                        var c = history.config
+                        try edit(store, &c); try history.set(c)
+                        return made
                     }
                 }
             }.value
             changing = false
             switch result {
             case .failure(let e): error = "\(e)"
-            case .success: problem = nil; watch()
+            case .success(let made): problem = nil; watch(); if let made, made.alarming { alarm(made) }
             }
         }
     }
+    /// Protects exactly these folders.
+    func protect(_ paths: [String]) {
+        configure { store, c in c.folders = try store.validated(paths); c.leftOut = c.leftOut.flatMap { try? store.leftOut($0, of: c.folders) } }
+    }
+
+    // MARK: Folders inside the protected ones that are left out. Only here and never on the command line, where an agent could do it.
+    var leftOut: [String] { config.leftOut ?? [] }
+    func canStopProtecting(_ path: String) -> Bool { config.folders.contains { path != $0 && isInside(path, $0) } && !leftOut.contains { isInside(path, $0) } }
+    func stopProtecting(_ path: String) { configure { store, c in c.leftOut = try store.leftOut((c.leftOut ?? []) + [path], of: c.folders) } }
+    func protectAgain(_ path: String) { configure { _, c in c.leftOut = c.leftOut?.filter { $0 != path } } }
+    func confirmStopProtecting(_ path: String) {
+        let a = NSAlert()
+        (a.messageText, a.informativeText) = (Self.stopQuestion(path), Self.stopMeaning)
+        a.addButton(withTitle: "Keep Protecting"); a.addButton(withTitle: "Stop Protecting").hasDestructiveAction = true
+        if a.runModal() == .alertSecondButtonReturn { stopProtecting(path) }
+    }
+    static func stopQuestion(_ path: String) -> String { "Stop protecting “\(lastName(path))”?" }
+    static let stopMeaning = "OhPhew won't be able to bring back files deleted from this folder. You can turn it on again under Folders."
+    func chooseLeftOut() {
+        let panel = NSOpenPanel()
+        (panel.canChooseDirectories, panel.canChooseFiles) = (true, false)
+        panel.prompt = "Choose"; panel.message = "Choose a folder inside a protected one that OhPhew should not protect."
+        panel.directoryURL = folders.first.map { URL(fileURLWithPath: $0) }
+        guard panel.runModal() == .OK, let p = panel.url.flatMap({ try? resolve($0.path) }) else { return }
+        if canStopProtecting(p) { confirmStopProtecting(p) } else if leftOut.contains(where: { isInside(p, $0) }) { error = "\(lastName(p)) is already not protected." }
+        else { error = config.folders.contains(p) ? "To stop protecting all of \(lastName(p)), use Remove." : "\(lastName(p)) is not inside a protected folder." }
+    }
+
+    /// "It Was Me" for the second time in the same folder: returns that folder, to ask whether it needs protection at all. A "no" is final.
+    func itWasMe(_ m: Checkpoint) -> String? {
+        guard let p = m.place, canStopProtecting(p), lookup(p + "/.git") == nil else { return nil }
+        var all = mine
+        guard let n = Optional(all[p] ?? 0), n >= 0 else { return nil }
+        all[p] = n + 1; mine = all
+        return n + 1 >= 2 ? p : nil
+    }
+    func keepProtecting(_ path: String) { mine[path] = -1 }
+    private var mine: [String: Int] {
+        get { FileManager.default.contents(atPath: store.root + "/mine.json").flatMap { try? JSONDecoder().decode([String: Int].self, from: $0) } ?? [:] }
+        set { try? JSONEncoder().encode(newValue).write(to: URL(fileURLWithPath: store.root + "/mine.json"), options: .atomic) }
+    }
+
     func add(_ paths: [String]) { if !paths.isEmpty { protect(config.folders + paths) } }
     func remove(_ path: String) { protect(config.folders.filter { $0 != path }) }
     var folders: [String] { config.folders.sorted { lastName($0).localizedStandardCompare(lastName($1)) == .orderedAscending } }
@@ -202,12 +249,10 @@ import SwiftUI
         return parts.isEmpty ? nil : "Not protected: " + parts.joined(separator: ", ")
     }
     func protectUsual() { add(["Desktop", "Documents"].map { NSHomeDirectory() + "/" + $0 }) }
+    /// What happens during a pause is recorded as one moment when it ends, and raises no alarm.
     func togglePause() {
-        do {
-            let history = try History(store)
-            var c = history.config; c.paused.toggle(); try history.set(c)
-            watch()
-        } catch { self.error = "\(error)" }
+        let pause = !config.paused
+        configure(record: pause && ready) { _, c in if c.paused != pause { c.paused = pause; c.resumed = pause ? nil : true } }
     }
     func restore(replaceNewer: Bool = false) {
         guard let info else { return }

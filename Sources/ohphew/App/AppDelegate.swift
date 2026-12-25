@@ -74,7 +74,7 @@ import SwiftUI
     }
     private func showStatus(_ i: NSToolbarItem) {
         let stopped = !model.on || model.problem != nil
-        let words = stopped ? "Not protecting" : model.waiting ? "Not protecting yet: checking your folders" : model.gaps ?? "Everything is protected"
+        let words = stopped ? "Not protecting" : model.waiting ? "Not protecting yet: checking your folders" : model.gaps ?? "Everything is protected" + (model.leftOut.isEmpty ? "" : " except " + model.leftOut.map(lastName).joined(separator: ", "))
         guard let view = i.view as? NSImageView else { return }
         view.image = NSImage(systemSymbolName: stopped ? "shield.slash" : model.waiting ? "shield" : model.gaps == nil ? "checkmark.shield.fill" : "exclamationmark.shield.fill", accessibilityDescription: words)
         view.contentTintColor = model.waiting ? .secondaryLabelColor : stopped || model.gaps != nil ? .systemOrange : .systemGreen
@@ -83,7 +83,7 @@ import SwiftUI
     private func showPause(_ i: NSToolbarItem) {
         let title = model.config.paused ? "Resume" : "Pause"
         guard i.label != title else { return }
-        (i.label, i.toolTip) = (title, model.config.paused ? "Record changes again" : "Stop recording changes for a while")
+        (i.label, i.toolTip) = (title, model.config.paused ? "Record changes again" : "Stop recording changes for a while. What you do meanwhile raises no warning.")
         i.image = NSImage(systemSymbolName: model.config.paused ? "play.fill" : "pause.fill", accessibilityDescription: title)
     }
     func toolbarDefaultItemIdentifiers(_ t: NSToolbar) -> [NSToolbarItem.Identifier] { [.toggleSidebar, .sidebarTrackingSeparator, Self.status, .flexibleSpace, Self.pauseItem, Self.foldersItem] }
@@ -174,8 +174,17 @@ import SwiftUI
         guard m.alarming else { if m.since ?? m.time <= panelMoment?.time ?? .distantPast { panel?.close(); panel = nil }; return }
         panel?.close(); panelMoment = m
         let close = { [weak self] in self?.panel?.close(); self?.panel = nil }
+        let mine = { [weak self] in
+            close()
+            guard let self, let p = model.itWasMe(m) else { return }
+            float(StopView(folder: p, stop: { [weak self] in close(); self?.model.stopProtecting(p) }, keep: { [weak self] in close(); self?.model.keepProtecting(p) }))
+        }
         let show = { [weak self] in close(); self?.model.selected = [m.id]; self?.open() }
-        let view = NSHostingView(rootView: AlarmView(moment: m, undo: { [weak self] in show(); self?.undoWhenLoaded(m.id) }, show: show, close: { close() }))
+        float(AlarmView(moment: m, undo: { [weak self] in show(); self?.undoWhenLoaded(m.id) }, show: show, close: mine))
+    }
+    /// Shows a small panel in the corner of the screen that does not take the keyboard.
+    private func float(_ content: some View) {
+        let view = NSHostingView(rootView: content)
         if #available(macOS 13.3, *) { view.safeAreaRegions = [] }
         let size = view.fittingSize
         let p = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)

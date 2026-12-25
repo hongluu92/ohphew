@@ -40,6 +40,7 @@ struct DetailView: View {
             } else {
                 if !model.pending.isEmpty { Text(headline(model.pending.map(\.change))).font(.title3.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 12) }
                 if let c = model.culprit { Text(c.words).font(.callout).quiet().lineLimit(2).textSelection(.enabled).help(c.command + "\nin " + pretty(c.folder)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 4) }
+                if let n = model.trashed { Text(n == 1 ? "The file was moved to the Trash." : "\(n) files were moved to the Trash.").font(.callout).quiet().frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 4) }
                 List(model.groups) { g in
                     if g.lines.count == 1 { row(g.lines[0]) } else {
                         groupRow(g)
@@ -95,7 +96,7 @@ struct DetailView: View {
         } button: {
             Button(action: toggle) { Image(systemName: open ? "chevron.down" : "chevron.right").fontWeight(.semibold) }
                 .help(open ? "Hide the files" : "Show the files").accessibilityLabel(open ? "Hide the files" : "Show the files")
-        }.contentShape(Rectangle()).onTapGesture(perform: toggle)
+        }.contentShape(Rectangle()).onTapGesture(perform: toggle).contextMenu { stopItem(c) }
     }
 
     /// Status words are in the normal text color, only the icon is colored: green or orange letters are too faint to read.
@@ -127,7 +128,12 @@ struct DetailView: View {
                 Button { model.showOld(c) } label: { Image(systemName: "eye") }
                     .help("Look at the version from before").accessibilityLabel("Look at the old version of \(lastName(c.from ?? c.path))")
             }
-        }
+        }.contextMenu { stopItem(c) }
+    }
+    /// For a folder that folder, for a file the one it is in.
+    @ViewBuilder func stopItem(_ c: Change) -> some View {
+        let p = c.isFolder ? c.path : parent(c.path)
+        if model.canStopProtecting(p) { Button("Stop Protecting “\(lastName(p))”…") { model.confirmStopProtecting(p) }.disabled(model.changing) }
     }
 
     var footer: some View {

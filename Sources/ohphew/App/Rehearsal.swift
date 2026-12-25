@@ -34,6 +34,13 @@ extension AppDelegate {
                 case "run": let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/sh"); p.arguments = ["-c", arg]; try? p.run()
                 case "alarm": for _ in 0..<200 where panel == nil { try? await Task.sleep(for: .seconds(0.05)) }; try? await Task.sleep(for: .seconds(0.5)); draw(panel, arg)
                 case "panelundo": (panel?.contentView as? NSHostingView<AlarmView>)?.rootView.undo()
+                case "mine": (panel?.contentView as? NSHostingView<AlarmView>)?.rootView.close(); print("asked:", (panel?.contentView as? NSHostingView<StopView>)?.rootView.folder ?? "nothing")
+                case "stop": (panel?.contentView as? NSHostingView<StopView>)?.rootView.stop()
+                case "keep": (panel?.contentView as? NSHostingView<StopView>)?.rootView.keep()
+                case "again": model.protectAgain(arg)
+                case "moments": for _ in 0..<1200 where model.moments.count < Int(arg)! { try? await Task.sleep(for: .seconds(0.05)) }
+                case "ready": for _ in 0..<1200 where model.changing || !model.ready { try? await Task.sleep(for: .seconds(0.05)) }
+                case "panel": print("panel:", panel == nil ? "none" : "shown")
                 case "everything": model.restore()
                 case "undo": model.undoRestore()
                 case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
@@ -41,8 +48,8 @@ extension AppDelegate {
                 case "folders": model.showFolders = arg != "off"; try? await Task.sleep(for: .seconds(0.6))
                 case "add": model.add([arg])
                 case "remove": model.remove(arg)
-                case "sheet": photo(window.attachedSheet, arg)
-                case "pause": pause()
+                case "sheet": for _ in 0..<200 where window.attachedSheet == nil { try? await Task.sleep(for: .seconds(0.05)) }; photo(window.attachedSheet, arg)
+                case "pause": pause(); while model.changing { try? await Task.sleep(for: .seconds(0.05)) }
                 case "status": while model.changing { try? await Task.sleep(for: .seconds(0.05)) }; print(model.config.folders.map(lastName), model.error ?? "ok")
                 case "state": print("state:", window.title, "|", window.subtitle, "|", model.moments.count, "|", bar?.items.first { $0.itemIdentifier.rawValue == "status" }?.toolTip?.prefix(24) ?? "")
                 case "size": let p = arg.split(separator: "x").compactMap { Double($0) }; window.setContentSize(NSSize(width: p[0], height: p[1]))

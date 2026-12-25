@@ -59,7 +59,7 @@ struct Commands {
         return Culprit(agent: e.agent, command: line.count > 200 ? line.prefix(199) + "…" : line, folder: e.folder, time: e.start, likely: likely)
     }
 
-    private static let changing = #"\b(rm|rmdir|unlink|mv|shred|truncate|dd|rsync|rmtree|rmSync|unlinkSync|rimraf|os\.remove)\b|\bgit\b.*\b(clean|reset|checkout|restore|stash|switch)\b|\bfind\b.*-(delete|exec)|\b(sed|perl)\s+-\w*i|(^|[^>&0-9])>\s*[^&\s]"#
+    private static let changing = #"\b(rm|rmdir|unlink|mv|trash|send2trash|osascript|shred|truncate|dd|rsync|rmtree|rmSync|unlinkSync|rimraf|os\.remove)\b|\bgit\b.*\b(clean|reset|checkout|restore|stash|switch)\b|\bfind\b.*-(delete|exec)|\b(sed|perl)\s+-\w*i|(^|[^>&0-9])>\s*[^&\s]"#
 
     private static func pointsAt(_ e: Entry, _ gone: [String]) -> Bool {
         guard e.command.range(of: changing, options: .regularExpression) != nil else { return false }

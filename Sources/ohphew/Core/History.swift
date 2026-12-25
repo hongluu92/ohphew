@@ -18,15 +18,25 @@ struct Checkpoint: Codable, Identifiable {
     var held: Int64?               // size of the old versions that only the history still has
     var since: Date?               // when the first of these changes was noticed
     var culprit: Culprit?          // the command that was probably behind it, if an agent reports its commands
-    /// Worth interrupting someone for.
-    var alarming: Bool { !byUndo && (manyDeleted || manyEdited) }
+    var trashed: Int?              // of the deleted files, those that were in the Trash right after
+    var whilePaused: Bool?         // happened while the owner had paused the app
+    var place: String?             // the folder that all the losses were in
+    var skip: Skip?                // folders inside `folders` that are left out
+    func sameChoice(_ o: Checkpoint) -> Bool { sameChoice(o.folders, o.skip?.paths) }
+    func sameChoice(_ f: [String], _ leftOut: [String]?) -> Bool { folders == f && (skip?.paths ?? []) == (leftOut ?? []) }
+    /// Worth interrupting someone for. Who pauses the app or uses the Trash means it.
+    var alarming: Bool { !byUndo && whilePaused != true && (manyDeleted || manyEdited) }
     var manyDeleted: Bool { let n = lost ?? deleted; return n >= 20 || n >= 5 && n * 3 >= files + n }
     /// Editing is normal work, so this takes much more than deleting: hundreds of files, or a good part of everything.
     var manyEdited: Bool { let n = rewritten ?? edited ?? 0; return n >= 200 || n >= 20 && n * 3 >= files }
 }
 
 final class History {
-    struct Config: Codable { var folders: [String] = [], paused = false }
+    struct Config: Codable, Equatable { 
+        var folders: [String] = [], paused = false
+        var resumed: Bool?         // the pause is over, but what changed during it is not recorded yet
+        var leftOut: [String]?     // folders inside these that are not protected
+    }
     static let keep: TimeInterval = 7 * 86400
     let store: Store
     init(_ store: Store) throws {
@@ -40,13 +50,17 @@ final class History {
     /// The settings lie outside the closed folders. If they were wiped, the history still knows what was protected.
     func recoverConfig() throws {
         guard lookup(store.root + "/config.json") == nil, let last = checkpoints().last else { return }
-        try set(.init(folders: last.folders))
+        try set(.init(folders: last.folders, leftOut: last.skip?.paths))
     }
     func set(_ c: Config) throws { try JSONEncoder().encode(c).write(to: URL(fileURLWithPath: store.root + "/config.json"), options: .atomic) }
 
     private func path(_ id: String) -> String { store.checkpoints + "/" + id }
     private func names(_ dir: String) -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).sorted() }
     private func save(_ c: Checkpoint, in dir: String) throws { try JSONEncoder().encode(c).write(to: URL(fileURLWithPath: dir + "/about.json"), options: .atomic) }
+
+    /// Kept, because the Trash may be empty by the time two moments become one.
+    private func save(_ trashed: Set<UInt64>, in dir: String) throws { if !trashed.isEmpty { try JSONEncoder().encode(trashed).write(to: URL(fileURLWithPath: dir + "/trashed.json"), options: .atomic) } }
+    private func trashed(_ id: String) -> Set<UInt64> { FileManager.default.contents(atPath: path(id) + "/trashed.json").flatMap { try? JSONDecoder().decode(Set<UInt64>.self, from: $0) } ?? [] }
 
     /// Oldest first.
     func checkpoints() -> [Checkpoint] {
@@ -56,24 +70,36 @@ final class History {
     /// Checkpoints that something changed before; newest first. Each needs its predecessor to be undone.
     func moments() -> [Checkpoint] {
         let all = checkpoints()
-        return zip(all, all.dropFirst()).filter { $0.folders == $1.folders && !$1.summary.isEmpty }.map(\.1).reversed()
+        return zip(all, all.dropFirst()).filter { $0.sameChoice($1) && !$1.summary.isEmpty }.map(\.1).reversed()
     }
 
-    /// Returns where something was deleted, overwritten or moved away.
-    @discardableResult private func describe(_ c: inout Checkpoint, _ a: Tree, _ b: Tree) -> [String] {
+    /// Returns where something was deleted, overwritten or moved away. `trashed` are the numbers of the files known to have gone
+    /// to the Trash; without it, macOS is asked.
+    @discardableResult private func describe(_ c: inout Checkpoint, _ a: Tree, _ b: Tree, trashed known: Set<UInt64>? = nil) -> (gone: [String], trashed: Set<UInt64>) {
         let changes = compare(a, b), rows = summarize(changes, a, b)
-        c.summary = rows.isEmpty ? "" : headline(rows).isEmpty ? "folders changed" : headline(rows)
+        var disk = volume(store.root)
+        let trashed = Set(changes.lazy.filter { $0.kind == .deleted && !$0.isFolder }.compactMap { a[$0.path]?.ino }.filter { id in
+            known?.contains(id) ?? (place(of: id, on: &disk).map { $0.contains("/.Trash/") || $0.contains("/.Trashes/") } ?? false)
+        })
+        let inTrash = { (p: String) in a[p].map { trashed.contains($0.ino) } ?? false }
+        let words = headline(rows, trashed: trashed.count)
+        c.trashed = trashed.isEmpty ? nil : trashed.count
+        c.summary = rows.isEmpty ? "" : words.isEmpty ? "folders changed" : words
         c.deleted = rows.filter { $0.kind == .deleted && (!$0.isFolder || $0.whole) }.reduce(0) { $0 + $1.files }
         c.edited = rows.lazy.filter { $0.kind == .edited && !$0.isFolder && $0.detail == nil }.count
         let switched = changes.lazy.filter { $0.kind == .edited && $0.path.hasSuffix("/.git/HEAD") }.map { parent(parent($0.path)) }
         let gone = changes.filter { ($0.kind == .deleted || $0.kind == .edited && $0.detail == nil) && !$0.isFolder }
         let real = gone.filter { g in !comesBack(g.path, a, b) && !switched.contains { isInside(g.path, $0) } }
-        c.lost = real.lazy.filter { $0.kind == .deleted }.count
-        c.rewritten = real.count - c.lost!
+        let deleted = real.filter { $0.kind == .deleted }
+        c.rewritten = real.count - deleted.count
+        // An agent that uses the Trash is still worth a warning, if it is known to have done it.
+        c.lost = c.culprit?.likely == true ? deleted.count : deleted.lazy.filter { !inTrash($0.path) }.count
+        let places = rows.filter { $0.whole ? $0.kind == .deleted : !$0.isFolder && ($0.kind == .deleted || $0.kind == .edited && $0.detail == nil) }.map { $0.whole ? $0.path : parent($0.path) }
+        c.place = places.dropFirst().reduce(places.first) { p, q in var p = p!; while !isInside(q, p) { p = parent(p) }; return p }
         c.held = gone.reduce(0) { $0 + (a[$1.path]?.size ?? 0) }
         let order: [Change.Kind] = [.deleted, .edited, .moved, .created]
         c.names = order.flatMap { k in rows.filter { $0.kind == k } }.prefix(3).map { lastName($0.path) }
-        return rows.filter { $0.kind != .created }.map { $0.from ?? $0.path }
+        return (rows.filter { $0.kind != .created }.map { $0.from ?? $0.path }, trashed)
     }
 
     /// Files that git or a build tool deletes and rewrites all the time. Folders with everyday names such as "build" count only
@@ -97,33 +123,45 @@ final class History {
     /// in the middle of the same accident: both become one moment, so that one restore brings everything back.
     func record(agents: [String] = [], since: Date? = nil, joining: String? = nil) throws -> Checkpoint? {
         try recoverConfig()
-        let folders = config.folders
+        let config = config, folders = config.folders
         guard !folders.isEmpty else { return nil }
         for n in names(store.checkpoints) where n.hasSuffix(".part") { try destroyStored(path(n)) }
-        let all = checkpoints(), last = all.last.flatMap { $0.folders == folders ? $0 : nil }
+        let all = checkpoints(), last = all.last.flatMap { $0.sameChoice(folders, config.leftOut) ? $0 : nil }
+        let skip = Skip(paths: config.leftOut ?? [], ids: last?.skip?.ids ?? []).updated()
+        // Only once the changes of the pause are safely recorded, or there are none.
+        func pauseIsOver() throws { if config.resumed == true { var c = self.config; c.resumed = nil; try set(c) } }
         #if TESTHOOKS
         // Like macOS asking for permission: the first look at the folders hangs.
         if let s = ProcessInfo.processInfo.environment["OHPHEW_HANG"].flatMap(Double.init) { unsetenv("OHPHEW_HANG"); Thread.sleep(forTimeInterval: s) }
         #endif
-        let entries = try folders.flatMap { try list($0) }
+        let entries = try folders.flatMap { try list($0, skip: skip) }
         var new = Checkpoint(id: newID(), time: Date(), folders: folders, files: entries.lazy.filter { !$0.isDir }.count, cloudOnly: entries.lazy.filter(\.cloudOnly).count, agents: agents)
+        if !skip.paths.isEmpty { new.skip = skip }
+        if config.paused || config.resumed == true { new.whilePaused = true }
+        var trashed = Set<UInt64>()
         if let last {
-            let gone = describe(&new, try Tree.load(path(last.id), folders), Tree(entries))
-            if new.summary.isEmpty { return nil }
+            let old = try Tree.load(path(last.id), folders), now = Tree(entries), gone: [String]
+            (gone, trashed) = describe(&new, old, now)
+            if new.summary.isEmpty { try pauseIsOver(); return nil }
             new.since = since.map { max($0, last.time) } ?? last.time
             new.byUndo = undos().contains { t in lookup(t.dir + "/report.json").map { Double($0.mtime) / 1e9 > last.time.timeIntervalSince1970 } ?? false }
             // A mere coincidence in time is worth mentioning only when there is an alarm.
-            if !gone.isEmpty, !new.byUndo, let c = store.commands.culprit(gone, from: new.since!, to: new.time), c.likely || new.alarming { new.culprit = c }
+            if !gone.isEmpty, !new.byUndo, let c = store.commands.culprit(gone, from: new.since!, to: new.time), c.likely || new.alarming {
+                new.culprit = c
+                if c.likely, !trashed.isEmpty { describe(&new, old, now, trashed: trashed) }
+            }
         }
         let part = path(new.id) + ".part"
         do {
-            new.skipped = try store.capture(folders, entries, into: part)
+            new.skipped = try store.capture(folders, entries, into: part, skip: skip)
             #if TESTHOOKS
             if ProcessInfo.processInfo.environment["OHPHEW_KILL"] == "record" { kill(getpid(), SIGKILL) }
             #endif
+            try save(trashed, in: part)
             try save(new, in: part)
             try moveItem(part, path(new.id))
         } catch { try? destroyStored(part); throw error }
+        try pauseIsOver()
         if let joining, last?.id == joining, !undos().contains(where: { $0.session.info.id.contains(joining) }) {
             var all = checkpoints()
             if all.count > 2, let early = all.first(where: { $0.id == joining }) { try drop(early, &all); return all.last }
@@ -137,9 +175,10 @@ final class History {
     func session(_ first: String, _ last: String) throws -> Session {
         let all = checkpoints()
         guard let i = all.firstIndex(where: { $0.id == first }), let j = all.firstIndex(where: { $0.id == last }), i > 0, i <= j,
-              all[i - 1].folders == all[j].folders else { throw Failure("That moment is no longer in the history.") }
+              all[i - 1].sameChoice(all[j]) else { throw Failure("That moment is no longer in the history.") }
         let a = all[i - 1], b = all[j]
-        let s = Session(store: store, info: .init(id: a.id + "_" + b.id, folders: b.folders, started: a.time, stopped: b.time, skipped: a.skipped, cloudOnly: b.cloudOnly, files: a.files, before: path(a.id), after: path(b.id)))
+        let skip = b.skip.map { Skip(paths: $0.paths, ids: $0.ids + (a.skip?.ids ?? [])).updated() }
+        let s = Session(store: store, info: .init(id: a.id + "_" + b.id, folders: b.folders, started: a.time, stopped: b.time, skipped: a.skipped, cloudOnly: b.cloudOnly, files: a.files, skip: skip, before: path(a.id), after: path(b.id)))
         if lookup(s.dir) == nil { guard mkdir(s.dir, 0o700) == 0 else { throw Failure(errno, s.dir) } }
         return s
     }
@@ -191,7 +230,7 @@ final class History {
         var all = checkpoints(), kept: [Int]?
         for (i, (c, next)) in zip(all, all.dropFirst()).enumerated().reversed() where !busy.contains(c.id) {
             // The first and the last copy of one choice of folders have no neighbour that could stand in for them.
-            let end = next.folders != c.folders || i == 0 || all[i - 1].folders != c.folders
+            let end = !next.sameChoice(c) || i == 0 || !all[i - 1].sameChoice(c)
             let age = now.timeIntervalSince(next.time), step = age > 86400 ? 3600 : 900
             if age > Self.keep { try drop(c, &all); continue }
             if age <= 3600 { continue }
@@ -204,12 +243,15 @@ final class History {
     /// Removing one checkpoint joins the moments on both sides of it.
     private func drop(_ c: Checkpoint, _ all: inout [Checkpoint]) throws {
         let i = all.firstIndex { $0.id == c.id }!
-        if i > 0, all[i - 1].folders == all[i + 1].folders {
+        if i > 0, all[i - 1].sameChoice(all[i + 1]) {
             var next = all[i + 1]
-            describe(&next, try Tree.load(path(all[i - 1].id), next.folders), try Tree.load(path(next.id), next.folders))
+            let alarming = c.alarming || next.alarming, bin = trashed(c.id).union(trashed(next.id))
+            if c.whilePaused == true || next.whilePaused == true { next.whilePaused = !alarming }
             next.agents = Array(Set(next.agents + c.agents)).sorted()
             next.byUndo = next.byUndo || c.byUndo
             if next.culprit == nil || c.culprit?.likely == true && next.culprit?.likely == false { next.culprit = c.culprit }
+            let left = describe(&next, try Tree.load(path(all[i - 1].id), next.folders), try Tree.load(path(next.id), next.folders), trashed: bin).trashed
+            try save(left, in: path(next.id))
             next.since = c.since ?? next.since
             try save(next, in: path(next.id))
             all[i + 1] = next
