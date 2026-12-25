@@ -35,6 +35,8 @@ extension AppDelegate {
                 case "alarm": for _ in 0..<200 where panel == nil { try? await Task.sleep(for: .seconds(0.05)) }; try? await Task.sleep(for: .seconds(0.5)); draw(panel, arg)
                 case "panelundo": (panel?.contentView as? NSHostingView<AlarmView>)?.rootView.undo()
                 case "mine": (panel?.contentView as? NSHostingView<AlarmView>)?.rootView.close(); print("asked:", (panel?.contentView as? NSHostingView<StopView>)?.rootView.folder ?? "nothing")
+                case "space": print("space:", spacePanel == nil ? "none" : "shown", model.free == nil ? "enough" : "low", model.trimmed == nil ? "kept" : "trimmed"); if !arg.isEmpty { draw(spacePanel, arg) }
+                case "seen": spacePanel?.close(); spacePanel = nil; model.seenTrimmed()
                 case "stop": (panel?.contentView as? NSHostingView<StopView>)?.rootView.stop()
                 case "keep": (panel?.contentView as? NSHostingView<StopView>)?.rootView.keep()
                 case "again": model.protectAgain(arg)

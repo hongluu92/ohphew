@@ -6,7 +6,7 @@ import SwiftUI
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, NSMenuItemValidation, NSToolbarDelegate {
     let model: Model
-    var window: NSWindow!, panel: NSPanel?, panelMoment: Checkpoint?, status: NSStatusItem!
+    var window: NSWindow!, spacePanel: NSPanel?, panel: NSPanel?, panelMoment: Checkpoint?, status: NSStatusItem!
     private var changes: AnyCancellable?
     var bar: NSToolbar?
     init(_ store: Store) { model = Model(store) }
@@ -27,6 +27,9 @@ import SwiftUI
         // The model announces a change just before it happens, so look at it a moment later.
         changes = model.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in self?.refresh() }
         model.alarm = { [weak self] in self?.alarm($0) }
+        model.lowOnSpace = { [weak self] in self?.warnAboutSpace() }
+        let minute = Timer(timeInterval: 60, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.model.checkSpace() } }
+        minute.tolerance = 10; RunLoop.main.add(minute, forMode: .common)
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(open), name: showYourself, object: model.store.root, suspensionBehavior: .deliverImmediately)
         model.watch()
         // Opened at login: stay out of the way.
@@ -74,10 +77,10 @@ import SwiftUI
     }
     private func showStatus(_ i: NSToolbarItem) {
         let stopped = !model.on || model.problem != nil
-        let words = stopped ? "Not protecting" : model.waiting ? "Not protecting yet: checking your folders" : model.gaps ?? "Everything is protected" + (model.leftOut.isEmpty ? "" : " except " + model.leftOut.map(lastName).joined(separator: ", "))
+        let words = stopped ? "Not protecting" : model.waiting ? "Not protecting yet: checking your folders" : model.gaps ?? (model.free != nil ? "Disk almost full, old history may be deleted" : "Everything is protected") + (model.leftOut.isEmpty ? "" : " except " + model.leftOut.map(lastName).joined(separator: ", "))
         guard let view = i.view as? NSImageView else { return }
-        view.image = NSImage(systemSymbolName: stopped ? "shield.slash" : model.waiting ? "shield" : model.gaps == nil ? "checkmark.shield.fill" : "exclamationmark.shield.fill", accessibilityDescription: words)
-        view.contentTintColor = model.waiting ? .secondaryLabelColor : stopped || model.gaps != nil ? .systemOrange : .systemGreen
+        view.image = NSImage(systemSymbolName: stopped ? "shield.slash" : model.waiting ? "shield" : model.gaps == nil && model.free == nil ? "checkmark.shield.fill" : "exclamationmark.shield.fill", accessibilityDescription: words)
+        view.contentTintColor = model.waiting ? .secondaryLabelColor : stopped || model.gaps != nil || model.free != nil ? .systemOrange : .systemGreen
         i.toolTip = words + ". Up to a week of history is kept; the oldest goes first when the disk runs low."
     }
     private func showPause(_ i: NSToolbarItem) {
@@ -151,6 +154,7 @@ import SwiftUI
         let names = model.folders.map(lastName).joined(separator: ", ")
         add(model.problem != nil ? "Not protecting: open for details" : model.config.folders.isEmpty ? "Not set up yet" : model.config.paused ? "Paused" : model.waiting ? "Not protecting yet: checking folders" : "Protecting \(names)", nil)
         menu.addItem(.separator())
+        if let f = model.free { add("Disk almost full (\(Model.size(f)) free): Free Up Space…", #selector(freeUpSpace)); menu.addItem(.separator()) }
         for m in model.moments.prefix(5) {
             let i = menu.addItem(withTitle: "\(model.time(m))  \(m.summary)\(model.restored[m.id] == nil ? "" : " ✓")", action: #selector(showMoment(_:)), keyEquivalent: "")
             i.target = self; i.representedObject = m.id
@@ -164,6 +168,7 @@ import SwiftUI
         add("Quit (stops protecting)", #selector(quit))
     }
     @objc func showMoment(_ item: NSMenuItem) { if let id = item.representedObject as? String { model.selected = [id] }; open() }
+    @objc func freeUpSpace() { Model.openStorage() }
     @objc func pause() { model.togglePause() }
     @objc func quit() { NSApp.terminate(nil) }
     @objc func login() { model.refreshLogin(); model.setLogin(!model.startsAtLogin); if model.error != nil { open() } }
@@ -172,18 +177,18 @@ import SwiftUI
     func alarm(_ m: Checkpoint) {
         // The moment in the panel may since have become part of this one.
         guard m.alarming else { if m.since ?? m.time <= panelMoment?.time ?? .distantPast { panel?.close(); panel = nil }; return }
-        panel?.close(); panelMoment = m
+        panel?.close(); spacePanel?.close(); spacePanel = nil; panelMoment = m
         let close = { [weak self] in self?.panel?.close(); self?.panel = nil }
         let mine = { [weak self] in
             close()
             guard let self, let p = model.itWasMe(m) else { return }
-            float(StopView(folder: p, stop: { [weak self] in close(); self?.model.stopProtecting(p) }, keep: { [weak self] in close(); self?.model.keepProtecting(p) }))
+            panel = float(StopView(folder: p, stop: { [weak self] in close(); self?.model.stopProtecting(p) }, keep: { [weak self] in close(); self?.model.keepProtecting(p) }))
         }
         let show = { [weak self] in close(); self?.model.selected = [m.id]; self?.open() }
-        float(AlarmView(moment: m, undo: { [weak self] in show(); self?.undoWhenLoaded(m.id) }, show: show, close: mine))
+        panel = float(AlarmView(moment: m, undo: { [weak self] in show(); self?.undoWhenLoaded(m.id) }, show: show, close: mine))
     }
     /// Shows a small panel in the corner of the screen that does not take the keyboard.
-    private func float(_ content: some View) {
+    private func float(_ content: some View) -> NSPanel {
         let view = NSHostingView(rootView: content)
         if #available(macOS 13.3, *) { view.safeAreaRegions = [] }
         let size = view.fittingSize
@@ -193,7 +198,13 @@ import SwiftUI
         p.contentView = view
         if let s = NSScreen.main?.visibleFrame { p.setFrameTopLeftPoint(NSPoint(x: s.maxX - size.width - 16, y: s.maxY - 12)) }
         p.orderFrontRegardless()
-        panel = p
+        return p
+    }
+    private func warnAboutSpace() {
+        guard panel == nil, let free = model.free else { return }  // an alarm matters more, and the window says it too
+        spacePanel?.close()
+        let close = { [weak self] in self?.spacePanel?.close(); self?.spacePanel = nil }
+        spacePanel = float(SpaceView(free: free, manage: { close(); Model.openStorage() }, close: { close() }))
     }
     /// The undo button of the panel: waits until that moment is on screen, then does what the big button does.
     func undoWhenLoaded(_ id: String) {

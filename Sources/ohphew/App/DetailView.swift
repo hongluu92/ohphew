@@ -14,6 +14,8 @@ struct DetailView: View {
             if let gaps = model.gaps {
                 notice(gaps) { Button("Show…") { showGaps = true }.popover(isPresented: $showGaps) { GapsView(model: model) } }
             }
+            if let t = model.trimmed { notice("Old history was deleted \(Calendar.current.isDateInToday(t) ? "at " + t.formatted(date: .omitted, time: .shortened) : "on " + t.formatted(date: .abbreviated, time: .shortened)), because the disk was almost full.") { Button("OK") { model.seenTrimmed() } } }
+            if let f = model.free { notice("Only \(Model.size(f)) free. Old history may be deleted to make room.") { Button("Free Up Space…") { Model.openStorage() }.help(Model.spaceMeaning) } }
             if !model.startsAtLogin { notice("Protection stops when you restart.") { Button("Open at Login") { model.setLogin(true) } } }
             detail
         }.sheet(isPresented: $model.showFolders) { FoldersView(model: model) }

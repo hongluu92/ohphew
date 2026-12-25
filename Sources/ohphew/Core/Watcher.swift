@@ -12,6 +12,7 @@ final class Watcher: @unchecked Sendable {
     private var several: Date?                                   // when the third different file changed: more than a log file
     private var burst: (id: String, start: Date, last: Date)?   // the checkpoint made early during the current accident
     private var leftOut: [String] = []
+    private var lowSince: Date?, lastSpace = Date.distantPast   // the disk has been too full since
     private let quiet: Double
     /// Called on the watcher's queue: a new moment, or nil plus a problem to show (nil, nil when a problem is over).
     var report: (Checkpoint?, String?) -> Void = { _, _ in }
@@ -78,6 +79,7 @@ final class Watcher: @unchecked Sendable {
     private func tick() {
         let now = Date()
         if now.timeIntervalSince(lastTidy) > 300 { lastTidy = now; store.commands.tidy() }
+        if now.timeIntervalSince(lastSpace) > quiet / 4 { lastSpace = now; lowSince = freeSpace(store.root) < History.floor ? lowSince ?? now : nil }
         guard let begun = first else { return }
         if agents.isEmpty { agents = runningAgents() }
         // Many files: do not wait for silence, someone may want to undo right now. Two seconds without another file is enough,
@@ -93,9 +95,11 @@ final class Watcher: @unchecked Sendable {
                 _ = try history.recover()
                 let made = try history.record(agents: agents.union(runningAgents()).sorted(), since: begun, joining: joining?.id)
                 if now.timeIntervalSince(lastPrune) > 600 {
-                    lastPrune = now
+                    // Free space can drop by a gigabyte for some seconds. Below a third of the limit there is no time to wait.
+                    let patient = lowSince.map { now.timeIntervalSince($0) < quiet * 3 } ?? true && freeSpace(store.root) > History.floor / 3
+                    if !patient || lowSince == nil { lastPrune = now }
                     // Old copies that cannot be deleted are no reason to hold back an alarm or to stop protecting.
-                    do { try history.prune() } catch { NSLog("OhPhew could not delete old copies: %@", "\(error)") }
+                    do { try history.prune(patient: patient) } catch { NSLog("OhPhew could not delete old copies: %@", "\(error)") }
                 }
                 return made
             }

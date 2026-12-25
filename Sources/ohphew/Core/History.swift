@@ -36,8 +36,12 @@ final class History {
         var folders: [String] = [], paused = false
         var resumed: Bool?         // the pause is over, but what changed during it is not recorded yet
         var leftOut: [String]?     // folders inside these that are not protected
+        var trimmed: Date?         // when old history had to go because the disk was almost full, until the owner has seen it
     }
     static let keep: TimeInterval = 7 * 86400
+    /// With less free space than this, old history goes. The warning comes 2 GB earlier.
+    static let floor = Int64(ProcessInfo.processInfo.environment["OHPHEW_MIN_FREE"] ?? "") ?? 3 << 30
+    static let warnBelow = floor.addingReportingOverflow(2 << 30).partialValue
     let store: Store
     init(_ store: Store) throws {
         self.store = store
@@ -222,8 +226,8 @@ final class History {
     /// folder of 25,000 files, keeping all of a day would take several GB. The first day keeps both sides of every alarm. Older history goes first when the disk runs low,
     /// but never the last hour: that is where an accident would be. Age counts from when the next checkpoint replaced it:
     /// after a quiet month, the copy from before today's accident is a month old and the only one that has the files.
-    func prune(now: Date = Date()) throws {
-        let floor = Int64(ProcessInfo.processInfo.environment["OHPHEW_MIN_FREE"] ?? "") ?? 3 << 30
+    /// `patient`: the disk may only be full for a moment, as while something large is built, so nothing goes for that yet.
+    func prune(now: Date = Date(), patient: Bool = false) throws {
         let busy = Set(sessions().filter { s in Transaction.all(s).contains { $0.report == nil } }.flatMap { [$0.info.before!, $0.info.after!].map(lastName) })
         // Left over when deleting one was interrupted.
         for n in names(store.checkpoints) where !n.hasSuffix(".part") && !busy.contains(n) && lookup(path(n) + "/about.json") == nil { try destroyStored(path(n)) }
@@ -237,7 +241,9 @@ final class History {
             let slot = [step, Int(c.time.timeIntervalSince1970) / step]
             if slot == kept, !end, age > 86400 || !(c.alarming || next.alarming) { try drop(c, &all) } else { kept = slot }
         }
-        while freeSpace(store.root) < floor, all.count > 1, case let c = all[0], now.timeIntervalSince(all[1].time) > 3600, !busy.contains(c.id) { try drop(c, &all) }
+        let before = all.count
+        while !patient, freeSpace(store.root) < Self.floor, all.count > 1, case let c = all[0], now.timeIntervalSince(all[1].time) > 3600, !busy.contains(c.id) { try drop(c, &all) }
+        if all.count < before { var c = config; c.trimmed = now; try set(c) }
         for s in sessions() where now.timeIntervalSince1970 - Double(lookup(s.dir)?.mtime ?? 0) / 1e9 > Self.keep && Transaction.all(s).allSatisfy({ $0.report != nil }) { try destroyStored(s.dir) }
     }
     /// Removing one checkpoint joins the moments on both sides of it.

@@ -29,6 +29,24 @@ struct AlarmView: View {
     }
 }
 
+/// Before old history has to go, so that there is time to do something about it.
+struct SpaceView: View {
+    let free: Int64, manage: () -> Void, close: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "externaldrive.badge.exclamationmark").font(.system(size: 28)).foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Your disk is almost full").font(.headline)
+                    Text("\(Model.size(free)) free").font(.callout).quiet()
+                }
+            }
+            Text(Model.spaceMeaning).font(.callout).fixedSize(horizontal: false, vertical: true)
+            HStack { Spacer(); Button("Later", action: close); Button("Free Up Space…", action: manage) }
+        }.padding(16).frame(width: 360).ignoresSafeArea()
+    }
+}
+
 /// Asked after "It Was Me" for the same folder a second time.
 struct StopView: View {
     let folder: String, stop: () -> Void, keep: () -> Void

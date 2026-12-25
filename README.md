@@ -55,7 +55,7 @@ Keep using them. Each one leaves a gap that agents fall into:
 3. **Compare.** Two clones in a row are one *moment*. If many files vanished or were overwritten between them, you get a warning.
 4. **Swap back.** A restore moves items one atomic rename at a time and writes a journal, so if it is interrupted, it is finished later. What it replaces is kept, which is why you can undo the undo.
 
-Everything from the last hour is kept, then one clone every 15 minutes for a day (and all around an alarm), then one an hour for a week. The oldest go first when the disk runs low. The history is in `~/Library/Application Support/OhPhew`.
+Everything from the last hour is kept, then one clone every 15 minutes for a day (and all around an alarm), then one an hour for a week. When less than about 3 GB is free for a while, the oldest go first, except the last hour. OhPhew warns you 2 GB before that, and tells you when it had to delete some. The history is in `~/Library/Application Support/OhPhew`.
 
 ## What it does
 

@@ -40,6 +40,9 @@ import SwiftUI
     @Published var newest: Checkpoint?    // the last copy, with what could not be stored in it
     @Published var size: Int64 = 0
     @Published var showFolders = false
+    @Published var free: Int64?           // free disk space, once it is so low that old history may go
+    @Published var trimmed: Date?         // old history had to go
+    var lowOnSpace: () -> Void = {}
     @Published var changing = false       // the choice of folders is being saved
     @Published var startsAtLogin = true   // stays true where it cannot be changed (not started as an app)
     private var next: (() -> Void)?
@@ -100,6 +103,25 @@ import SwiftUI
         load(follow: true)
     }
 
+    /// Looks at the disk once a minute and after every change. Warns again only after there was enough space in between.
+    func checkSpace() {
+        let now = freeSpace(store.root), c = (try? History(store))?.config, step: Int64 = 100_000_000
+        if c?.trimmed != trimmed { trimmed = c?.trimmed }
+        if on, now < History.warnBelow {
+            let warned = free != nil
+            if abs((free ?? .max) - now) >= step { free = now }
+            if !warned { lowOnSpace() }
+        } else if free != nil, !on || now - (1 << 29) > History.warnBelow { free = nil }
+    }
+    func seenTrimmed() {
+        trimmed = nil
+        let store = store
+        Task.detached { try? store.locked(patience: 120) { let h = try History(store); var c = h.config; c.trimmed = nil; try h.set(c) } }
+    }
+    static func openStorage() { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.settings.Storage")!) }
+    static func size(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
+    static var spaceMeaning: String { "Below \(size(History.floor)), OhPhew deletes its old history to make room. The last hour is always kept." }
+
     private struct Loaded: @unchecked Sendable { var moments: [Checkpoint] = [], restored: [String: Bool] = [:], files = 0, last: Checkpoint?, size: Int64 = 0, info: Session.Info?, lines: [Line] = [], canUndo = false, report: Report?, selected = Set<String>() }
 
     /// Runs file work off the main thread, then reloads. `follow`: jump to the newest moment if the newest was selected before.
@@ -144,6 +166,7 @@ import SwiftUI
                 }
                 (newest, size) = (l.last, l.size); refreshLogin()
                 (moments, restored, files, canUndoRestore) = (l.moments, l.restored, l.files, l.canUndo)
+                checkSpace()
                 if let r = l.report { report = r } else if label != nil { report = nil }
             }
             if let go = next { next = nil; go() }

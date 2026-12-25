@@ -534,6 +534,13 @@ class Upkeep(Watched):
         self.watch(OHPHEW_MIN_FREE=str(1 << 60)); self.until(lambda: len(self.points()) == 3, "dropping"); time.sleep(1); self.assertEqual(len(self.points()), 3)
         self.cli("restore", "--at", "last", "--all"); self.same(before)
 
+    def test_disk_that_is_full_for_a_moment_costs_no_history(self):
+        self.sample(); p = self.watch(self.w); self.moment(lambda: self.write("a")); self.moment(lambda: self.write("b")); self.end(p); self.age([5, 3, 0.5])
+        n, s = len(self.points()), os.statvfs(self.tmp); low = str(int(s.f_bavail * s.f_frsize * 1.6))   # too little, but not dangerously so
+        self.watch(OHPHEW_MIN_FREE=low, OHPHEW_QUIET="6"); time.sleep(1); self.write("c"); self.until(lambda: len(self.points()) == n + 1, "the first change")
+        self.assertNotIn("trimmed", Path(self.home, "config.json").read_text())
+        time.sleep(15); self.write("d"); self.until(lambda: "trimmed" in Path(self.home, "config.json").read_text(), "old history to go, and a word about it"); self.assertLess(len(self.points()), n + 2)
+
     def test_accident_after_a_long_quiet_time(self):
         """The copy from before the accident is old, but it is the only one that still has the files."""
         for hours, env in ((24 * 30, {}), (5, {"OHPHEW_MIN_FREE": str(1 << 60)})):
@@ -808,6 +815,15 @@ class Window(Watched):
         early, late = [l for l in p.stdout.split("\n") if l.startswith("state:")]
         self.assertEqual(early, "state: Checking work | Not protecting yet | 0 | Not protecting yet: chec")
         self.assertRegex(late, r"^state: Protecting work \| 2 files .* \| 1 \| Everything is protected")
+
+    def test_warns_before_history_has_to_go_and_says_when_it_did(self):
+        self.sample(); w = self.watch(self.w); self.end(w); shots = os.environ.get("SHOTS", self.tmp)
+        def ui(steps, floor): return [l for l in subprocess.run([BIN, "ui"], capture_output=True, text=True, timeout=120, env={**os.environ, "OHPHEW_HOME": self.home, "OHPHEW_MIN_FREE": str(floor), "OHPHEW_REHEARSE": "ready;wait;" + steps}).stdout.split("\n") if l.startswith("space")]
+        self.assertEqual(ui("space", -(4 << 30)), ["space: none enough kept"])
+        f = Path(self.home, "config.json"); f.write_text(json.dumps({**json.loads(f.read_text()), "trimmed": time.time() - 978307200}))
+        s = os.statvfs(self.tmp); free = s.f_bavail * s.f_frsize
+        self.assertEqual(ui(f"space:{shots}/space.png;shot:{shots}/low.png;seen;wait;wait;space", free), ["space: shown low trimmed", "space: none low kept"])
+        self.assertNotIn("trimmed", f.read_text())
 
     def test_it_was_me_twice_offers_to_leave_the_folder_out(self):
         for i in range(30): self.write(f"app/build/{i}.o", f"{i}"); self.write(f"app/src/{i}.c", f"{i}")
